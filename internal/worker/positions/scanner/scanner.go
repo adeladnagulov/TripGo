@@ -12,6 +12,7 @@ import (
 	currentlyinqueue "github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue"
 	"github.com/adeladnagulov/TripGo/internal/worker/positions/metrics"
 	workerpool "github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool"
+	"github.com/google/uuid"
 )
 
 var scannerTracer = otel.Tracer("scanner")
@@ -92,17 +93,18 @@ func (s *Scanner) enqueue(ctx context.Context, st trip.StaleTrip) {
 	span.SetAttributes(attribute.String("trip.id", st.Id.String()))
 	defer span.End()
 
-	if !s.inQueue.TryAdd(st.Id) {
+	task := workerpool.Task{
+		Id:          uuid.New(),
+		Trip:        st,
+		ScannerSpan: span.SpanContext(),
+	}
+	if !s.inQueue.TryAdd(task.Trip.Id, task.Id) {
 		s.metrics.RecordCheck(ctx, "duplicate")
 		return
 	}
 
-	task := workerpool.Task{
-		Trip:        st,
-		ScannerSpan: span.SpanContext(),
-	}
 	if !s.workerPool.Submit(task) {
-		s.inQueue.Remove(st.Id)
+		s.inQueue.Remove(task.Trip.Id, task.Id)
 		s.metrics.RecordCheck(ctx, "dropped")
 		s.logger.WarnContext(ctx, "queue full, task dropped",
 			slog.String("id", st.Id.String()),

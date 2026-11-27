@@ -55,9 +55,10 @@ func TestWorkerPool_Scenarios(t *testing.T) {
 
 	t.Run("Cancellation by coordinate arrival", func(t *testing.T) {
 		tripID := uuid.New()
+		taskId := uuid.New()
 
-		inQueue.TryAdd(tripID)
-		inQueue.Remove(tripID)
+		inQueue.TryAdd(tripID, taskId)
+		inQueue.Remove(tripID, taskId)
 
 		mockGateway.EXPECT().ReuestPosition(gomock.Any(), tripID, gomock.Any()).Times(0)
 
@@ -92,13 +93,15 @@ func TestWorkerPool_Scenarios(t *testing.T) {
 		pool.Start(ctx)
 
 		trip1 := domain.StaleTrip{Id: uuid.New(), DriverId: uuid.New()}
+		task1 := uuid.New()
 		trip2 := domain.StaleTrip{Id: uuid.New(), DriverId: uuid.New()}
+		task2 := uuid.New()
 
-		inQueue.TryAdd(trip1.Id)
-		inQueue.TryAdd(trip2.Id)
+		inQueue.TryAdd(trip1.Id, task1)
+		inQueue.TryAdd(trip2.Id, task2)
 
-		pool.Submit(workerpool.Task{Trip: trip1})
-		pool.Submit(workerpool.Task{Trip: trip2})
+		pool.Submit(workerpool.Task{Id: task1, Trip: trip1})
+		pool.Submit(workerpool.Task{Id: task2, Trip: trip2})
 
 		assert.Eventually(t, func() bool {
 			return callCount.Load() == 2

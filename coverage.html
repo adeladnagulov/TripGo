@@ -131,7 +131,7 @@
 				
 				<option value="file37">github.com/adeladnagulov/TripGo/internal/usecase/trip/save_position/usecase.go (0.0%)</option>
 				
-				<option value="file38">github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue/in_queue.go (0.0%)</option>
+				<option value="file38">github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue/in_queue.go (82.8%)</option>
 				
 				<option value="file39">github.com/adeladnagulov/TripGo/internal/worker/positions/metrics/metrics.go (0.0%)</option>
 				
@@ -141,7 +141,7 @@
 				
 				<option value="file42">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/ticker_mock.go (0.0%)</option>
 				
-				<option value="file43">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (83.8%)</option>
+				<option value="file43">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (78.0%)</option>
 				
 				<option value="file44">github.com/adeladnagulov/TripGo/internal/worker/positions/ticker/ticker.go (0.0%)</option>
 				
@@ -3091,7 +3091,7 @@ func (s *SavePositionUseCase) SavePosition(ctx context.Context, tripId uuid.UUID
 </span>        }
 
         <span class="cov0" title="0">s.saved.Add(ctx, 1)
-        s.inQueue.Remove(tripId)
+        s.inQueue.Cancel(tripId)
         s.logger.DebugContext(ctx, "position received, cancelled push request",
                 slog.String("trip_id", tripId.String()),
         )
@@ -3115,43 +3115,54 @@ import (
 
 type InQueue struct {
         mu    sync.RWMutex
-        items map[uuid.UUID]struct{}
+        items map[uuid.UUID]uuid.UUID
 }
 
 func NewInQueue() *InQueue {
-        <span class="cov0" title="0">return &amp;InQueue{
-                items: make(map[uuid.UUID]struct{}),
+        <span class="cov8" title="1">return &amp;InQueue{
+                items: make(map[uuid.UUID]uuid.UUID),
 </span>        }
 }
 
-func (q *InQueue) TryAdd(tripId uuid.UUID) bool {
-        <span class="cov0" title="0">q.mu.Lock()
+func (q *InQueue) TryAdd(tripId, taskId uuid.UUID) bool {
+        <span class="cov8" title="1">q.mu.Lock()
         defer q.mu.Unlock()
 </span>
-        <span class="cov0" title="0">if _, ok := q.items[tripId]; ok </span>{
+        <span class="cov8" title="1">if _, ok := q.items[tripId]; ok </span>{
                 <span class="cov0" title="0">return false
 </span>        }
-        <span class="cov0" title="0">q.items[tripId] = struct{}{}
+        <span class="cov8" title="1">q.items[tripId] = taskId
         return true</span>
 }
 
-func (q *InQueue) Remove(tripId uuid.UUID) {
-        <span class="cov0" title="0">q.mu.Lock()
-        defer q.mu.Unlock()
-        delete(q.items, tripId)
+func (q *InQueue) IsCurrent(tripId, taskId uuid.UUID) bool {
+        <span class="cov8" title="1">q.mu.RLock()
+        defer q.mu.RUnlock()
+        curTaskId, ok := q.items[tripId]
+        return ok &amp;&amp; curTaskId == taskId
 </span>}
 
-func (q *InQueue) Contains(tripId uuid.UUID) bool {
-        <span class="cov0" title="0">q.mu.RLock()
-        defer q.mu.RUnlock()
-        _, ok := q.items[tripId]
-        return ok
-</span>}
+func (q *InQueue) Remove(tripId, taskId uuid.UUID) {
+        <span class="cov8" title="1">q.mu.Lock()
+        defer q.mu.Unlock()
+        curTaskId, ok := q.items[taskId]
+        if !ok || curTaskId != taskId </span>{
+                <span class="cov8" title="1">return
+</span>        }
+        <span class="cov0" title="0">delete(q.items, tripId)</span>
+}
 
 func (q *InQueue) Len() int {
         <span class="cov0" title="0">q.mu.RLock()
         defer q.mu.RUnlock()
         return len(q.items)
+</span>}
+
+func (q *InQueue) Cancel(tripID uuid.UUID) {
+        <span class="cov8" title="1">q.mu.Lock()
+        defer q.mu.Unlock()
+</span>
+        <span class="cov8" title="1">delete(q.items, tripID)
 </span>}
 </pre>
 		
@@ -3451,6 +3462,7 @@ import (
         currentlyinqueue "github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue"
         "github.com/adeladnagulov/TripGo/internal/worker/positions/metrics"
         workerpool "github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool"
+        "github.com/google/uuid"
 )
 
 var scannerTracer = otel.Tracer("scanner")
@@ -3494,14 +3506,14 @@ func (s *Scanner) Run(ctx context.Context) {
                 slog.Duration("stale_after", s.staleAfter),
         )
         defer func() </span>{
-                <span class="cov8" title="1">s.ticker.Stop()
+                <span class="cov0" title="0">s.ticker.Stop()
                 s.logger.InfoContext(ctx, "scanner stopped")
 </span>        }()
 
         <span class="cov8" title="1">for </span>{
                 <span class="cov8" title="1">select </span>{
                 case &lt;-ctx.Done():
-                        <span class="cov8" title="1">return</span>
+                        <span class="cov0" title="0">return</span>
                 case &lt;-s.ticker.Chan():
                         <span class="cov8" title="1">s.tick(ctx)</span>
                 }
@@ -3531,17 +3543,18 @@ func (s *Scanner) enqueue(ctx context.Context, st trip.StaleTrip) {
         span.SetAttributes(attribute.String("trip.id", st.Id.String()))
         defer span.End()
 </span>
-        <span class="cov8" title="1">if !s.inQueue.TryAdd(st.Id) </span>{
+        <span class="cov8" title="1">task := workerpool.Task{
+                Id:          uuid.New(),
+                Trip:        st,
+                ScannerSpan: span.SpanContext(),
+</span>        }
+        <span class="cov8" title="1">if !s.inQueue.TryAdd(task.Trip.Id, task.Id) </span>{
                 <span class="cov8" title="1">s.metrics.RecordCheck(ctx, "duplicate")
                 return
 </span>        }
 
-        <span class="cov8" title="1">task := workerpool.Task{
-                Trip:        st,
-                ScannerSpan: span.SpanContext(),
-</span>        }
         <span class="cov8" title="1">if !s.workerPool.Submit(task) </span>{
-                <span class="cov0" title="0">s.inQueue.Remove(st.Id)
+                <span class="cov0" title="0">s.inQueue.Remove(task.Trip.Id, task.Id)
                 s.metrics.RecordCheck(ctx, "dropped")
                 s.logger.WarnContext(ctx, "queue full, task dropped",
                         slog.String("id", st.Id.String()),
@@ -3589,6 +3602,7 @@ import (
         "github.com/adeladnagulov/TripGo/internal/domain/trip"
         currentlyinqueue "github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue"
         "github.com/adeladnagulov/TripGo/internal/worker/positions/metrics"
+        "github.com/google/uuid"
 )
 
 var workerTracer = otel.Tracer("worker_pool")
@@ -3607,6 +3621,7 @@ type WorkerPool struct {
 }
 
 type Task struct {
+        Id          uuid.UUID
         Trip        trip.StaleTrip
         ScannerSpan trace.SpanContext
 }
@@ -3663,7 +3678,7 @@ func (wp *WorkerPool) worker(ctx context.Context, id int) {
 }
 
 func (wp *WorkerPool) processTrip(ctx context.Context, task Task, workerId int) {
-        <span class="cov8" title="1">if !wp.inQueue.Contains(task.Trip.Id) </span>{
+        <span class="cov8" title="1">if !wp.inQueue.IsCurrent(task.Trip.Id, task.Id) </span>{
                 <span class="cov8" title="1">wp.metrics.RecordRequest(ctx, "cancelled")
                 wp.logger.DebugContext(ctx, "task cancelled, skipping",
                         slog.String("id", task.Trip.Id.String()),
@@ -3690,7 +3705,7 @@ func (wp *WorkerPool) processTrip(ctx context.Context, task Task, workerId int) 
         err := wp.pushGateway.ReuestPosition(pushCtx, task.Trip.Id, task.Trip.DriverId)
         duration := time.Since(start)
 </span>
-        <span class="cov8" title="1">wp.inQueue.Remove(task.Trip.Id)
+        <span class="cov8" title="1">wp.inQueue.Remove(task.Trip.Id, task.Id)
 </span>
         <span class="cov8" title="1">result := "success"
         if err != nil </span>{

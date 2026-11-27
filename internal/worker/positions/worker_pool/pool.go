@@ -14,6 +14,7 @@ import (
 	"github.com/adeladnagulov/TripGo/internal/domain/trip"
 	currentlyinqueue "github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue"
 	"github.com/adeladnagulov/TripGo/internal/worker/positions/metrics"
+	"github.com/google/uuid"
 )
 
 var workerTracer = otel.Tracer("worker_pool")
@@ -32,6 +33,7 @@ type WorkerPool struct {
 }
 
 type Task struct {
+	Id          uuid.UUID
 	Trip        trip.StaleTrip
 	ScannerSpan trace.SpanContext
 }
@@ -88,7 +90,7 @@ func (wp *WorkerPool) worker(ctx context.Context, id int) {
 }
 
 func (wp *WorkerPool) processTrip(ctx context.Context, task Task, workerId int) {
-	if !wp.inQueue.Contains(task.Trip.Id) {
+	if !wp.inQueue.IsCurrent(task.Trip.Id, task.Id) {
 		wp.metrics.RecordRequest(ctx, "cancelled")
 		wp.logger.DebugContext(ctx, "task cancelled, skipping",
 			slog.String("id", task.Trip.Id.String()),
@@ -115,7 +117,7 @@ func (wp *WorkerPool) processTrip(ctx context.Context, task Task, workerId int) 
 	err := wp.pushGateway.ReuestPosition(pushCtx, task.Trip.Id, task.Trip.DriverId)
 	duration := time.Since(start)
 
-	wp.inQueue.Remove(task.Trip.Id)
+	wp.inQueue.Remove(task.Trip.Id, task.Id)
 
 	result := "success"
 	if err != nil {

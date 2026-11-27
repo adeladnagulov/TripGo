@@ -69,7 +69,7 @@ func (s *SavePositionUseCase) SavePosition(ctx context.Context, tripId uuid.UUID
 	}
 
 	s.saved.Add(ctx, 1)
-	s.inQueue.Remove(tripId)
+	s.inQueue.Cancel(tripId)
 	s.logger.DebugContext(ctx, "position received, cancelled push request",
 		slog.String("trip_id", tripId.String()),
 	)
