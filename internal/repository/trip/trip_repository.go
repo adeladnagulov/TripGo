@@ -317,6 +317,7 @@ func (r *Repository) SavePosition(ctx context.Context, pos trip.TripPosition) (i
 	tripBuilder := sq.Select("status").
 		From("trips").
 		Where(sq.Eq{"id": pos.TripId}).
+		Suffix("FOR UPDATE").
 		PlaceholderFormat(sq.Dollar)
 
 	query, args, err := tripBuilder.ToSql()
