@@ -42,12 +42,13 @@ import (
 )
 
 type Container struct {
-	srv    *http.Server
-	cfg    *config.Config
-	db     *postgres.DB
-	tracer *telemetry.OTelProviders
-	wp     *workerpool.WorkerPool
-	scan   *scanner.Scanner
+	srv     *http.Server
+	cfg     *config.Config
+	db      *postgres.DB
+	tracer  *telemetry.OTelProviders
+	wp      *workerpool.WorkerPool
+	scan    *scanner.Scanner
+	gateWay *push.Gateway
 }
 
 func New(cfg *config.Config) (*Container, error) {
@@ -142,7 +143,7 @@ func New(cfg *config.Config) (*Container, error) {
 		WriteTimeout:      cfg.HttpWriteTimeout,
 		IdleTimeout:       cfg.HttpIdleTimeout,
 	}
-	return &Container{srv: srv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan}, nil
+	return &Container{srv: srv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan, gateWay: gateWay}, nil
 }
 
 func (c *Container) Run() {
@@ -154,13 +155,22 @@ func (c *Container) Run() {
 		}
 	}()
 
-	bgCtx, bgCancel := context.WithCancel(context.Background())
+	scannerCtx, scannerCancel := context.WithCancel(context.Background())
+	defer scannerCancel() //зачем?
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
 
-	c.wp.Start(bgCtx)
-	go c.scan.Run(bgCtx)
+	c.wp.Start(workerCtx)
+
+	scannerDone := make(chan struct{})
+	go func() {
+		defer close(scannerDone)
+		c.scan.Run(scannerCtx)
+	}()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(quit)
 
 	select {
 	case <-quit:
@@ -168,21 +178,34 @@ func (c *Container) Run() {
 	case err := <-srvErrCh:
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("server failed to start or crashed: %v", err)
-			bgCancel()
 		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
 	defer cancel()
 
+	scannerCancel()
+
 	if err := c.srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
 	}
-	bgCancel()
-	c.wp.Stop()
+
+	select {
+	case <-scannerDone:
+		log.Println("scanner stopped")
+	case <-shutdownCtx.Done():
+		log.Printf("scanner shutdown deadline exceeded: %v", shutdownCtx.Err())
+	}
+
+	if err := c.wp.Stop(shutdownCtx); err != nil {
+		log.Printf("worker pool shutdown deadline exceeded: %v", err)
+	}
+	workerCancel()
+
+	c.gateWay.Close()
+	c.db.Close()
 	if c.tracer != nil {
 		defer c.tracer.Shutdown(shutdownCtx)
 	}
-	c.db.Close()
 	log.Println("Server exited gracefully")
 }

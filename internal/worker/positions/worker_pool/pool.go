@@ -30,6 +30,10 @@ type WorkerPool struct {
 	metrics       *metrics.PoolMetrics
 	activeWorkers atomic.Int64
 	wg            sync.WaitGroup
+
+	stopMu sync.Mutex
+	closed bool
+	done   chan struct{}
 }
 
 type Task struct {
@@ -55,10 +59,18 @@ func NewWorkerPool(
 		workers:     workers,
 		logger:      logger,
 		metrics:     poolMetrics,
+		done:        make(chan struct{}),
 	}
 }
 
 func (wp *WorkerPool) Submit(task Task) bool {
+	wp.stopMu.Lock()
+	defer wp.stopMu.Unlock()
+
+	if wp.closed {
+		return false
+	}
+
 	select {
 	case wp.queue <- task:
 		return true
@@ -72,11 +84,28 @@ func (wp *WorkerPool) Start(ctx context.Context) {
 		wp.wg.Add(1)
 		go wp.worker(ctx, i)
 	}
+
+	go func() {
+		wp.wg.Wait()
+		close(wp.done)
+	}()
 }
 
-func (wp *WorkerPool) Stop() {
-	close(wp.queue)
-	wp.wg.Wait()
+func (wp *WorkerPool) Stop(ctx context.Context) error {
+	wp.stopMu.Lock()
+
+	if !wp.closed {
+		wp.closed = true
+		close(wp.queue)
+	}
+	wp.stopMu.Unlock()
+
+	select {
+	case <-wp.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (wp *WorkerPool) worker(ctx context.Context, id int) {
@@ -84,8 +113,19 @@ func (wp *WorkerPool) worker(ctx context.Context, id int) {
 	wp.logger.DebugContext(ctx, "worker started", slog.Int("worker_id", id))
 	defer wp.logger.DebugContext(ctx, "worker stopped", slog.Int("worker_id", id))
 
-	for task := range wp.queue {
-		wp.processTrip(ctx, task, id)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case task, ok := <-wp.queue:
+			if !ok {
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			wp.processTrip(ctx, task, id)
+		}
 	}
 }
 

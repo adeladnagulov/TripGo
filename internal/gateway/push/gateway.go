@@ -25,13 +25,17 @@ type Gateway struct {
 	baseURL string
 }
 
-func NewGateway(baseURl string, timeout time.Duration) *Gateway {
+func NewGateway(baseURL string, timeout time.Duration) *Gateway {
 	return &Gateway{
-		baseURL: baseURl,
+		baseURL: baseURL,
 		client: &http.Client{
 			Timeout: timeout,
 		},
 	}
+}
+
+func (g *Gateway) Close() {
+	g.client.CloseIdleConnections()
 }
 
 func (g *Gateway) ReuestPosition(ctx context.Context, tripId, driverId uuid.UUID) error {

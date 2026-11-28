@@ -141,11 +141,11 @@
 				
 				<option value="file42">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/ticker_mock.go (0.0%)</option>
 				
-				<option value="file43">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (78.0%)</option>
+				<option value="file43">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (85.4%)</option>
 				
 				<option value="file44">github.com/adeladnagulov/TripGo/internal/worker/positions/ticker/ticker.go (0.0%)</option>
 				
-				<option value="file45">github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool/pool.go (98.1%)</option>
+				<option value="file45">github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool/pool.go (94.0%)</option>
 				
 				</select>
 			</div>
@@ -926,12 +926,13 @@ import (
 )
 
 type Container struct {
-        srv    *http.Server
-        cfg    *config.Config
-        db     *postgres.DB
-        tracer *telemetry.OTelProviders
-        wp     *workerpool.WorkerPool
-        scan   *scanner.Scanner
+        srv     *http.Server
+        cfg     *config.Config
+        db      *postgres.DB
+        tracer  *telemetry.OTelProviders
+        wp      *workerpool.WorkerPool
+        scan    *scanner.Scanner
+        gateWay *push.Gateway
 }
 
 func New(cfg *config.Config) (*Container, error) {
@@ -1026,7 +1027,7 @@ func New(cfg *config.Config) (*Container, error) {
                 WriteTimeout:      cfg.HttpWriteTimeout,
                 IdleTimeout:       cfg.HttpIdleTimeout,
 </span>        }
-        <span class="cov0" title="0">return &amp;Container{srv: srv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan}, nil</span>
+        <span class="cov0" title="0">return &amp;Container{srv: srv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan, gateWay: gateWay}, nil</span>
 }
 
 func (c *Container) Run() {
@@ -1038,13 +1039,22 @@ func (c *Container) Run() {
 </span>                }
         }()
 
-        <span class="cov0" title="0">bgCtx, bgCancel := context.WithCancel(context.Background())
+        <span class="cov0" title="0">scannerCtx, scannerCancel := context.WithCancel(context.Background())
+        defer scannerCancel() //зачем?
+        workerCtx, workerCancel := context.WithCancel(context.Background())
+        defer workerCancel()
 </span>
-        <span class="cov0" title="0">c.wp.Start(bgCtx)
-        go c.scan.Run(bgCtx)
+        <span class="cov0" title="0">c.wp.Start(workerCtx)
 </span>
+        <span class="cov0" title="0">scannerDone := make(chan struct{})
+        go func() </span>{
+                <span class="cov0" title="0">defer close(scannerDone)
+                c.scan.Run(scannerCtx)
+</span>        }()
+
         <span class="cov0" title="0">quit := make(chan os.Signal, 1)
         signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+        defer signal.Stop(quit)
 </span>
         <span class="cov0" title="0">select </span>{
         case &lt;-quit:
@@ -1052,23 +1062,36 @@ func (c *Container) Run() {
         case err := &lt;-srvErrCh:
                 <span class="cov0" title="0">if !errors.Is(err, http.ErrServerClosed) </span>{
                         <span class="cov0" title="0">log.Printf("server failed to start or crashed: %v", err)
-                        bgCancel()
 </span>                }
         }
 
         <span class="cov0" title="0">shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
         defer cancel()
 </span>
+        <span class="cov0" title="0">scannerCancel()
+</span>
         <span class="cov0" title="0">if err := c.srv.Shutdown(shutdownCtx); err != nil </span>{
                 <span class="cov0" title="0">log.Printf("Server forced to shutdown: %v", err)
 </span>        }
-        <span class="cov0" title="0">bgCancel()
-        c.wp.Stop()
+
+        <span class="cov0" title="0">select </span>{
+        case &lt;-scannerDone:
+                <span class="cov0" title="0">log.Println("scanner stopped")</span>
+        case &lt;-shutdownCtx.Done():
+                <span class="cov0" title="0">log.Printf("scanner shutdown deadline exceeded: %v", shutdownCtx.Err())</span>
+        }
+
+        <span class="cov0" title="0">if err := c.wp.Stop(shutdownCtx); err != nil </span>{
+                <span class="cov0" title="0">log.Printf("worker pool shutdown deadline exceeded: %v", err)
+</span>        }
+        <span class="cov0" title="0">workerCancel()
+</span>
+        <span class="cov0" title="0">c.gateWay.Close()
+        c.db.Close()
         if c.tracer != nil </span>{
                 <span class="cov0" title="0">defer c.tracer.Shutdown(shutdownCtx)
 </span>        }
-        <span class="cov0" title="0">c.db.Close()
-        log.Println("Server exited gracefully")</span>
+        <span class="cov0" title="0">log.Println("Server exited gracefully")</span>
 }
 </pre>
 		
@@ -1171,14 +1194,18 @@ type Gateway struct {
         baseURL string
 }
 
-func NewGateway(baseURl string, timeout time.Duration) *Gateway {
+func NewGateway(baseURL string, timeout time.Duration) *Gateway {
         <span class="cov0" title="0">return &amp;Gateway{
-                baseURL: baseURl,
+                baseURL: baseURL,
                 client: &amp;http.Client{
                         Timeout: timeout,
                 },
 </span>        }
 }
+
+func (g *Gateway) Close() {
+        <span class="cov0" title="0">g.client.CloseIdleConnections()
+</span>}
 
 func (g *Gateway) ReuestPosition(ctx context.Context, tripId, driverId uuid.UUID) error {
         <span class="cov0" title="0">ctx, span := gatewayTracer.Start(ctx, "push_gateway.request_position",
@@ -3506,14 +3533,14 @@ func (s *Scanner) Run(ctx context.Context) {
                 slog.Duration("stale_after", s.staleAfter),
         )
         defer func() </span>{
-                <span class="cov0" title="0">s.ticker.Stop()
+                <span class="cov8" title="1">s.ticker.Stop()
                 s.logger.InfoContext(ctx, "scanner stopped")
 </span>        }()
 
         <span class="cov8" title="1">for </span>{
                 <span class="cov8" title="1">select </span>{
                 case &lt;-ctx.Done():
-                        <span class="cov0" title="0">return</span>
+                        <span class="cov8" title="1">return</span>
                 case &lt;-s.ticker.Chan():
                         <span class="cov8" title="1">s.tick(ctx)</span>
                 }
@@ -3618,6 +3645,10 @@ type WorkerPool struct {
         metrics       *metrics.PoolMetrics
         activeWorkers atomic.Int64
         wg            sync.WaitGroup
+
+        stopMu sync.Mutex
+        closed bool
+        done   chan struct{}
 }
 
 type Task struct {
@@ -3643,10 +3674,18 @@ func NewWorkerPool(
                 workers:     workers,
                 logger:      logger,
                 metrics:     poolMetrics,
+                done:        make(chan struct{}),
 </span>        }
 }
 
 func (wp *WorkerPool) Submit(task Task) bool {
+        <span class="cov8" title="1">wp.stopMu.Lock()
+        defer wp.stopMu.Unlock()
+</span>
+        <span class="cov8" title="1">if wp.closed </span>{
+                <span class="cov0" title="0">return false
+</span>        }
+
         <span class="cov8" title="1">select </span>{
         case wp.queue &lt;- task:
                 <span class="cov8" title="1">return true</span>
@@ -3660,26 +3699,54 @@ func (wp *WorkerPool) Start(ctx context.Context) {
                 <span class="cov8" title="1">wp.wg.Add(1)
                 go wp.worker(ctx, i)
 </span>        }
+
+        <span class="cov8" title="1">go func() </span>{
+                <span class="cov8" title="1">wp.wg.Wait()
+                close(wp.done)
+</span>        }()
 }
 
-func (wp *WorkerPool) Stop() {
-        <span class="cov8" title="1">close(wp.queue)
-        wp.wg.Wait()
-</span>}
+func (wp *WorkerPool) Stop(ctx context.Context) error {
+        <span class="cov8" title="1">wp.stopMu.Lock()
+</span>
+        <span class="cov8" title="1">if !wp.closed </span>{
+                <span class="cov8" title="1">wp.closed = true
+                close(wp.queue)
+</span>        }
+        <span class="cov8" title="1">wp.stopMu.Unlock()
+</span>
+        <span class="cov8" title="1">select </span>{
+        case &lt;-wp.done:
+                <span class="cov0" title="0">return nil</span>
+        case &lt;-ctx.Done():
+                <span class="cov8" title="1">return ctx.Err()</span>
+        }
+}
 
 func (wp *WorkerPool) worker(ctx context.Context, id int) {
         <span class="cov8" title="1">defer wp.wg.Done()
         wp.logger.DebugContext(ctx, "worker started", slog.Int("worker_id", id))
         defer wp.logger.DebugContext(ctx, "worker stopped", slog.Int("worker_id", id))
 </span>
-        <span class="cov8" title="1">for task := range wp.queue </span>{
-                <span class="cov8" title="1">wp.processTrip(ctx, task, id)
-</span>        }
+        <span class="cov8" title="1">for </span>{
+                <span class="cov8" title="1">select </span>{
+                case &lt;-ctx.Done():
+                        <span class="cov8" title="1">return</span>
+                case task, ok := &lt;-wp.queue:
+                        <span class="cov8" title="1">if !ok </span>{
+                                <span class="cov8" title="1">return
+</span>                        }
+                        <span class="cov8" title="1">if ctx.Err() != nil </span>{
+                                <span class="cov0" title="0">return
+</span>                        }
+                        <span class="cov8" title="1">wp.processTrip(ctx, task, id)</span>
+                }
+        }
 }
 
 func (wp *WorkerPool) processTrip(ctx context.Context, task Task, workerId int) {
         <span class="cov8" title="1">if !wp.inQueue.IsCurrent(task.Trip.Id, task.Id) </span>{
-                <span class="cov8" title="1">wp.metrics.RecordRequest(ctx, "cancelled")
+                <span class="cov0" title="0">wp.metrics.RecordRequest(ctx, "cancelled")
                 wp.logger.DebugContext(ctx, "task cancelled, skipping",
                         slog.String("id", task.Trip.Id.String()),
                         slog.Int("worker_id", workerId),

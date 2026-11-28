@@ -58,5 +58,5 @@ func TestScanner_Deduplication(t *testing.T) {
 	assert.Equal(t, 1, pool.GetQueueSize())
 
 	cancel()
-	pool.Stop()
+	pool.Stop(ctx)
 }
