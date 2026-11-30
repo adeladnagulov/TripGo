@@ -73,7 +73,7 @@ func TestWorkerPool_Scenarios(t *testing.T) {
 		}, 100*time.Millisecond, 10*time.Millisecond)
 
 		cancel()
-		pool.Stop(ctx)
+		_ = pool.Stop(ctx)
 	})
 
 	t.Run("Push Service error doesn't crash worker", func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestWorkerPool_Scenarios(t *testing.T) {
 		}, 2*time.Second, 10*time.Millisecond, "Worker crashed or hung, did not process the second task")
 
 		cancel()
-		pool.Stop(ctx)
+		_ = pool.Stop(ctx)
 	})
 
 	t.Run("Context cancellation stops workers, no goroutines left", func(t *testing.T) {
@@ -119,6 +119,6 @@ func TestWorkerPool_Scenarios(t *testing.T) {
 		pool.Start(ctx)
 
 		cancel()
-		pool.Stop(ctx)
+		_ = pool.Stop(ctx)
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -12,7 +13,6 @@ import (
 	currentlyinqueue "github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue"
 	"github.com/adeladnagulov/TripGo/internal/worker/positions/metrics"
 	workerpool "github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool"
-	"github.com/google/uuid"
 )
 
 var scannerTracer = otel.Tracer("scanner")

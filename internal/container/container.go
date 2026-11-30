@@ -156,7 +156,7 @@ func (c *Container) Run() {
 	}()
 
 	scannerCtx, scannerCancel := context.WithCancel(context.Background())
-	defer scannerCancel() //зачем?
+	defer scannerCancel() // зачем?
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
 
