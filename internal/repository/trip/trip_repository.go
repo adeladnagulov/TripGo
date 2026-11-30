@@ -353,7 +353,7 @@ func (r *Repository) SavePosition(ctx context.Context, pos trip.TripPosition) (i
 
 	lastPosBuilder := sq.Update("trips").
 		Set("last_position_at", sq.Expr(
-			"GREATEST(COALESCE(last_position_at, '1970-01-01 00:00:00+00'::timestamptz), ?)",
+			"GREATEST(last_position_at, ?)",
 			pos.RecordedAt,
 		)).
 		Where(sq.Eq{"id": pos.TripId}).
