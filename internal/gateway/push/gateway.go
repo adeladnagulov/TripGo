@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	pushapi "github.com/adeladnagulov/TripGo/api/push"
+	"github.com/adeladnagulov/TripGo/internal/gateway/pusherrors"
 )
 
 var gatewayTracer = otel.Tracer("push_gateway")
@@ -75,18 +76,17 @@ func (g *Gateway) ReuestPosition(ctx context.Context, tripId, driverId uuid.UUID
 	}
 	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case http.StatusAccepted:
+	switch {
+	case resp.StatusCode == http.StatusAccepted:
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
-	case http.StatusBadRequest:
-		return fmt.Errorf("push service bad request (400)")
-	case http.StatusTooManyRequests:
-		return fmt.Errorf("push service rate limited (429)")
-	case http.StatusServiceUnavailable:
-		return fmt.Errorf("push service	 unavailable (503)")
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return pusherrors.NewErrPushHTTP(resp.StatusCode, pusherrors.ErrPushRateLimited)
+	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+		return pusherrors.NewErrPushHTTP(resp.StatusCode, pusherrors.ErrPushClient)
+	case resp.StatusCode >= 500:
+		return pusherrors.NewErrPushHTTP(resp.StatusCode, pusherrors.ErrPushServer)
 	default:
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("push service unexpected status %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("push service unexpected status %d", resp.StatusCode)
 	}
 }
