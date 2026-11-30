@@ -414,8 +414,8 @@ func (r *Repository) GetStaleTrips(ctx context.Context, staleAfter time.Duration
 		From("trips").
 		Where(sq.Eq{"status": trip.Active}).
 		Where(sq.Expr(
-			"COALESCE(last_position_at, started_at) < ?",
-			time.Now().UTC().Add(-staleAfter),
+			"COALESCE(last_position_at, started_at) < NOW() - ?::INTERVAL",
+			staleAfter,
 		)).
 		OrderBy("COALESCE(last_position_at, started_at)").
 		PlaceholderFormat(sq.Dollar)
