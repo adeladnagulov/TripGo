@@ -143,7 +143,7 @@
 				
 				<option value="file43">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/ticker_mock.go (0.0%)</option>
 				
-				<option value="file44">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (85.4%)</option>
+				<option value="file44">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (67.3%)</option>
 				
 				<option value="file45">github.com/adeladnagulov/TripGo/internal/worker/positions/ticker/ticker.go (0.0%)</option>
 				
@@ -952,7 +952,7 @@ func New(cfg *config.Config) (*Container, error) {
                 <span class="cov0" title="0">return nil, fmt.Errorf("failed create scanMeter: %v", err)
 </span>        }
         <span class="cov0" title="0">var wp *workerpool.WorkerPool
-        poolMetrics, err := metrics.NewPoolMetrics(
+        poolMetr, err := metrics.NewPoolMetrics(
                 meter,
                 func() int </span>{ <span class="cov0" title="0">return wp.GetQueueSize() }</span>,
                 func() int64 { <span class="cov0" title="0">return wp.GetActiveWorkers() }</span>,
@@ -971,9 +971,9 @@ func New(cfg *config.Config) (*Container, error) {
 </span>
         <span class="cov0" title="0">inQueue := currentlyinqueue.NewInQueue()
         gateWay := push.NewGateway(cfg.PushHTTPURL, cfg.PushRequestTimeout)
-        wp = workerpool.NewWorkerPool(cfg.PositionQueueSize, inQueue, gateWay, cfg.PushRequestTimeout, cfg.PositionWorkers, logger, poolMetrics)
+        wp = workerpool.NewWorkerPool(cfg.PositionQueueSize, inQueue, gateWay, cfg.PushRequestTimeout, cfg.PositionWorkers, logger, poolMetr)
         tick := ticker.NewRealTicker(cfg.PositionCheckInterval)
-        scan := scanner.NewScanner(cfg.PositionCheckInterval, cfg.PositionStaleAfter, tripRepo, wp, inQueue, tick, logger, scanMeter)
+        scan := scanner.NewScanner(cfg.PositionCheckInterval, cfg.PositionStaleAfter, tripRepo, wp, inQueue, tick, logger, scanMeter, poolMetr)
 </span>
         <span class="cov0" title="0">createUc := createUsecase.NewCreateUseCase(tripRepo, tm, logger, meter)
         finishUc := finishUsecase.NewFinishUseCase(tripRepo, tm, logger, meter)
@@ -3543,7 +3543,8 @@ type Scanner struct {
         inQueue       *currentlyinqueue.InQueue
         ticker        Ticker
         logger        *slog.Logger
-        metrics       *metrics.ScannerMetrics
+        scanMetrics   *metrics.ScannerMetrics
+        poolMetrics   *metrics.PoolMetrics
 }
 
 func NewScanner(
@@ -3554,7 +3555,8 @@ func NewScanner(
         inQueue *currentlyinqueue.InQueue,
         ticker Ticker,
         logger *slog.Logger,
-        metrics *metrics.ScannerMetrics,
+        scanMetrics *metrics.ScannerMetrics,
+        poolMetrics *metrics.PoolMetrics,
 ) *Scanner {
         <span class="cov8" title="1">return &amp;Scanner{
                 checkInterval: checkInterval,
@@ -3564,7 +3566,8 @@ func NewScanner(
                 inQueue:       inQueue,
                 ticker:        ticker,
                 logger:        logger,
-                metrics:       metrics,
+                scanMetrics:   scanMetrics,
+                poolMetrics:   poolMetrics,
 </span>        }
 }
 
@@ -3617,19 +3620,22 @@ func (s *Scanner) enqueue(ctx context.Context, st trip.StaleTrip) {
                 ScannerSpan: span.SpanContext(),
 </span>        }
         <span class="cov8" title="1">if !s.inQueue.TryAdd(task.Trip.Id, task.Id) </span>{
-                <span class="cov8" title="1">s.metrics.RecordCheck(ctx, "duplicate")
+                <span class="cov8" title="1">s.scanMetrics.RecordCheck(ctx, "duplicate")
                 return
 </span>        }
 
         <span class="cov8" title="1">if !s.workerPool.Submit(task) </span>{
                 <span class="cov0" title="0">s.inQueue.Remove(task.Trip.Id, task.Id)
-                s.metrics.RecordCheck(ctx, "dropped")
-                s.logger.WarnContext(ctx, "queue full, task dropped",
+</span>
+                <span class="cov0" title="0">s.scanMetrics.RecordCheck(ctx, "dropped")
+                s.poolMetrics.RecordRequest(ctx, "dropped")
+</span>
+                <span class="cov0" title="0">s.logger.WarnContext(ctx, "queue full, task dropped",
                         slog.String("id", st.Id.String()),
                 )
                 return
 </span>        }
-        <span class="cov8" title="1">s.metrics.RecordCheck(ctx, "queued")</span>
+        <span class="cov8" title="1">s.scanMetrics.RecordCheck(ctx, "queued")</span>
 }
 </pre>
 		

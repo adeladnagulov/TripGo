@@ -41,7 +41,7 @@ func TestScanner_Deduplication(t *testing.T) {
 	mockTicker.EXPECT().Chan().Return(tickerChan).AnyTimes()
 	mockTicker.EXPECT().Stop().AnyTimes()
 
-	sc := scanner.NewScanner(30*time.Second, 60*time.Second, mockGetter, pool, inQueue, mockTicker, logger, scannerMetrics)
+	sc := scanner.NewScanner(30*time.Second, 60*time.Second, mockGetter, pool, inQueue, mockTicker, logger, scannerMetrics, poolMetrics)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go sc.Run(ctx)

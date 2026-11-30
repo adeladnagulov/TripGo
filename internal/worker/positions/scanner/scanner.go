@@ -25,7 +25,8 @@ type Scanner struct {
 	inQueue       *currentlyinqueue.InQueue
 	ticker        Ticker
 	logger        *slog.Logger
-	metrics       *metrics.ScannerMetrics
+	scanMetrics   *metrics.ScannerMetrics
+	poolMetrics   *metrics.PoolMetrics
 }
 
 func NewScanner(
@@ -36,7 +37,8 @@ func NewScanner(
 	inQueue *currentlyinqueue.InQueue,
 	ticker Ticker,
 	logger *slog.Logger,
-	metrics *metrics.ScannerMetrics,
+	scanMetrics *metrics.ScannerMetrics,
+	poolMetrics *metrics.PoolMetrics,
 ) *Scanner {
 	return &Scanner{
 		checkInterval: checkInterval,
@@ -46,7 +48,8 @@ func NewScanner(
 		inQueue:       inQueue,
 		ticker:        ticker,
 		logger:        logger,
-		metrics:       metrics,
+		scanMetrics:   scanMetrics,
+		poolMetrics:   poolMetrics,
 	}
 }
 
@@ -99,17 +102,20 @@ func (s *Scanner) enqueue(ctx context.Context, st trip.StaleTrip) {
 		ScannerSpan: span.SpanContext(),
 	}
 	if !s.inQueue.TryAdd(task.Trip.Id, task.Id) {
-		s.metrics.RecordCheck(ctx, "duplicate")
+		s.scanMetrics.RecordCheck(ctx, "duplicate")
 		return
 	}
 
 	if !s.workerPool.Submit(task) {
 		s.inQueue.Remove(task.Trip.Id, task.Id)
-		s.metrics.RecordCheck(ctx, "dropped")
+
+		s.scanMetrics.RecordCheck(ctx, "dropped")
+		s.poolMetrics.RecordRequest(ctx, "dropped")
+
 		s.logger.WarnContext(ctx, "queue full, task dropped",
 			slog.String("id", st.Id.String()),
 		)
 		return
 	}
-	s.metrics.RecordCheck(ctx, "queued")
+	s.scanMetrics.RecordCheck(ctx, "queued")
 }
