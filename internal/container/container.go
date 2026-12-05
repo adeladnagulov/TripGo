@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
@@ -156,7 +157,7 @@ func (c *Container) Run() {
 	}()
 
 	scannerCtx, scannerCancel := context.WithCancel(context.Background())
-	defer scannerCancel() // зачем?
+	defer scannerCancel()
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
 
@@ -181,31 +182,56 @@ func (c *Container) Run() {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
-	defer cancel()
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
 
-	scannerCancel()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
+		defer cancel()
 
-	if err := c.srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
-	}
+		if err := c.srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Server forced to shutdown: %v", err)
+			_ = c.srv.Close()
+		}
+
+		scannerCancel()
+		select {
+		case <-scannerDone:
+			log.Println("scanner stopped")
+		case <-shutdownCtx.Done():
+			log.Printf("scanner shutdown deadline exceeded: %v", shutdownCtx.Err())
+		}
+
+		if err := c.wp.Stop(shutdownCtx); err != nil {
+			log.Printf("worker pool shutdown deadline exceeded: %v", err)
+		}
+		workerCancel()
+
+		c.gateWay.Close()
+
+		dbClosed := make(chan struct{})
+		go func() {
+			c.db.Close()
+			close(dbClosed)
+		}()
+
+		select {
+		case <-dbClosed:
+		case <-shutdownCtx.Done():
+			log.Printf("db.Close() deadline exceeded: %v", shutdownCtx.Err())
+		}
+
+		if c.tracer != nil {
+			c.tracer.Shutdown(shutdownCtx)
+		}
+		log.Println("Internal shutdown finished")
+	}()
 
 	select {
-	case <-scannerDone:
-		log.Println("scanner stopped")
-	case <-shutdownCtx.Done():
-		log.Printf("scanner shutdown deadline exceeded: %v", shutdownCtx.Err())
+	case <-shutdownDone:
+		log.Println("Server exited gracefully")
+	case <-time.After(c.cfg.ShutdownTimeout):
+		log.Println("Overall shutdown budget exceeded, forcing exit")
+		os.Exit(1)
 	}
-
-	if err := c.wp.Stop(shutdownCtx); err != nil {
-		log.Printf("worker pool shutdown deadline exceeded: %v", err)
-	}
-	workerCancel()
-
-	c.gateWay.Close()
-	c.db.Close()
-	if c.tracer != nil {
-		defer c.tracer.Shutdown(shutdownCtx)
-	}
-	log.Println("Server exited gracefully")
 }
