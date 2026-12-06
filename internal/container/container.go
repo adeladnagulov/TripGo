@@ -17,6 +17,13 @@ import (
 	"github.com/adeladnagulov/TripGo/api"
 	"github.com/adeladnagulov/TripGo/internal/config"
 	"github.com/adeladnagulov/TripGo/internal/gateway/push"
+	"github.com/adeladnagulov/TripGo/internal/grpc/grpcserver"
+	"github.com/adeladnagulov/TripGo/internal/grpc/transport"
+	gRPCCreate "github.com/adeladnagulov/TripGo/internal/grpc/trip/create"
+	gRPCFinish "github.com/adeladnagulov/TripGo/internal/grpc/trip/finish"
+	gRPCGet "github.com/adeladnagulov/TripGo/internal/grpc/trip/get"
+	gRPCGetPoss "github.com/adeladnagulov/TripGo/internal/grpc/trip/get_positions"
+	gRPCSavePos "github.com/adeladnagulov/TripGo/internal/grpc/trip/save_position"
 	server "github.com/adeladnagulov/TripGo/internal/http"
 	"github.com/adeladnagulov/TripGo/internal/http/health"
 	"github.com/adeladnagulov/TripGo/internal/http/helper/response"
@@ -44,6 +51,7 @@ import (
 
 type Container struct {
 	srv     *http.Server
+	grpcSrv *transport.Server
 	cfg     *config.Config
 	db      *postgres.DB
 	tracer  *telemetry.OTelProviders
@@ -104,6 +112,18 @@ func New(cfg *config.Config) (*Container, error) {
 	getPossH := getpositions.NewHandler(getPossUc)
 	si := server.NewServerInterface(getH, createH, finishH, healthH, createPosH, getPossH)
 
+	createGRPC := gRPCCreate.NewHandler(createUc)
+	getGRPC := gRPCGet.NewHandler(getUc)
+	finishGRPC := gRPCFinish.NewHandler(finishUc)
+	savePosGRPC := gRPCSavePos.NewHandler(savePosUc)
+	getPossGRPC := gRPCGetPoss.NewHandler(getPossUc)
+	grpcSi := grpcserver.NewServer(createGRPC, getGRPC, finishGRPC, savePosGRPC, getPossGRPC)
+
+	grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize grpc server: %w", err)
+	}
+
 	specPath := "contracts/openapi/trip-service.openapi.yaml"
 	specData, err := os.ReadFile(specPath)
 	if err != nil {
@@ -144,15 +164,21 @@ func New(cfg *config.Config) (*Container, error) {
 		WriteTimeout:      cfg.HttpWriteTimeout,
 		IdleTimeout:       cfg.HttpIdleTimeout,
 	}
-	return &Container{srv: srv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan, gateWay: gateWay}, nil
+	return &Container{srv: srv, grpcSrv: grpcSrv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan, gateWay: gateWay}, nil
 }
 
 func (c *Container) Run() {
-	srvErrCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		log.Printf("Starting server on %s", c.srv.Addr)
 		if err := c.srv.ListenAndServe(); err != nil {
-			srvErrCh <- err
+			errCh <- err
+		}
+	}()
+
+	go func() {
+		if err := c.grpcSrv.Run(); err != nil {
+			errCh <- fmt.Errorf("grpc server error: %w", err)
 		}
 	}()
 
@@ -176,7 +202,7 @@ func (c *Container) Run() {
 	select {
 	case <-quit:
 		log.Println("shutting down gracefully")
-	case err := <-srvErrCh:
+	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("server failed to start or crashed: %v", err)
 		}
@@ -189,9 +215,20 @@ func (c *Container) Run() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
 		defer cancel()
 
-		if err := c.srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("Server forced to shutdown: %v", err)
-			_ = c.srv.Close()
+		shutdownErrCh := make(chan error, 2)
+		go func() {
+			log.Println("Shutting down HTTP server...")
+			shutdownErrCh <- c.srv.Shutdown(shutdownCtx)
+		}()
+		go func() {
+			log.Println("Shutting down gRPC server...")
+			shutdownErrCh <- c.grpcSrv.Shutdown(shutdownCtx)
+		}()
+
+		for i := 0; i < 2; i++ {
+			if err := <-shutdownErrCh; err != nil {
+				log.Printf("Transport shutdown error: %v", err)
+			}
 		}
 
 		scannerCancel()

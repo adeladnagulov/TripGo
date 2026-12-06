@@ -33,6 +33,13 @@ type Config struct {
 	PositionQueueSize        int           `env:"POSITION_QUEUE_SIZE" envDefault:"100"`
 	PushHTTPURL              string        `env:"PUSH_HTTP_URL" envDefault:"http://localhost:23809"`
 	PushRequestTimeout       time.Duration `env:"PUSH_REQUEST_TIMEOUT" envDefault:"1s"`
+	GRPCAddr                 string        `env:"GRPC_ADDR" envDefault:":9091"`
+	PushGRPCAddr             string        `env:"PUSH_GRPC_ADDR" envDefault:"localhost:24905"`
+	BrokerBrokers            string        `env:"BROKER_BROKERS" envDefault:"localhost:24092"`
+	// TRIP_EVENTS_TOPIC=trip.events.v1
+	// TRIP_COMMANDS_TOPIC=trip.commands.v1
+	// TRIP_COMMANDS_DLQ_TOPIC=trip.commands.v1.dlq
+	// CONSUMER_GROUP=trip-service
 }
 
 func NewConfig() (*Config, error) {

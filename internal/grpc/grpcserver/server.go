@@ -1,4 +1,4 @@
-package trip
+package grpcserver
 
 import (
 	"context"
@@ -14,19 +14,21 @@ import (
 type GRPCServer struct {
 	tripv1.UnimplementedTripServiceServer
 
-	createGRPCHandler       create.Handler
-	getGRPCHandler          get.Handler
-	finishGRPCHandler       finish.Handler
-	savePositionGRPCHandler saveposition.Handler
-	getPositionsGRPCHandler getpositions.Handler
+	createGRPCHandler       *create.Handler
+	getGRPCHandler          *get.Handler
+	finishGRPCHandler       *finish.Handler
+	savePositionGRPCHandler *saveposition.Handler
+	getPositionsGRPCHandler *getpositions.Handler
 }
 
+var _ tripv1.TripServiceServer = (*GRPCServer)(nil)
+
 func NewServer(
-	createGRPCHandler create.Handler,
-	getGRPCHandler get.Handler,
-	finishGRPCHandler finish.Handler,
-	savePositionGRPCHandler saveposition.Handler,
-	getPositionsGRPCHandler getpositions.Handler,
+	createGRPCHandler *create.Handler,
+	getGRPCHandler *get.Handler,
+	finishGRPCHandler *finish.Handler,
+	savePositionGRPCHandler *saveposition.Handler,
+	getPositionsGRPCHandler *getpositions.Handler,
 ) *GRPCServer {
 	return &GRPCServer{
 		createGRPCHandler:       createGRPCHandler,
@@ -56,4 +58,3 @@ func (s *GRPCServer) AddPosition(ctx context.Context, req *tripv1.AddPositionReq
 func (s *GRPCServer) ListPositions(ctx context.Context, req *tripv1.ListPositionsRequest) (*tripv1.ListPositionsResponse, error) {
 	return s.getPositionsGRPCHandler.ListPositions(ctx, req)
 }
-func (s *GRPCServer) mustEmbedUnimplementedTripServiceServer()
