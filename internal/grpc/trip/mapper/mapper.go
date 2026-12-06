@@ -1,4 +1,4 @@
-package trip
+package mapper
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func mapError(err error) error {
+func MapError(err error) error {
 	if err == nil {
 		return nil
 	}

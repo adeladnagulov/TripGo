@@ -1,15 +1,17 @@
-package trip
+package convert
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/adeladnagulov/TripGo/internal/domain/trip"
 	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func toProtoTrip(t *trip.Trip) *tripv1.Trip {
+func ToProtoTrip(t *trip.Trip) *tripv1.Trip {
 	if t == nil {
 		return nil
 	}
@@ -56,13 +58,13 @@ func timeToProto(value time.Time) *timestamppb.Timestamp {
 }
 
 func timePtrToProto(value *time.Time) *timestamppb.Timestamp {
-	if value.IsZero() || value == nil {
+	if value == nil || value.IsZero() {
 		return nil
 	}
 	return timestamppb.New(*value)
 }
 
-func timeFromProto(value *timestamppb.Timestamp) (time.Time, error) {
+func TimeFromProto(value *timestamppb.Timestamp) (time.Time, error) {
 	if value == nil {
 		return time.Time{}, nil
 	}
@@ -83,7 +85,7 @@ func toProtoPosition(p trip.TripPosition) *tripv1.Position {
 	}
 }
 
-func toProtoPositions(positions *trip.TripPositionsResponse) []*tripv1.Position {
+func ToProtoPositions(positions *trip.TripPositionsResponse) []*tripv1.Position {
 	if positions == nil {
 		return []*tripv1.Position{}
 	}
@@ -95,4 +97,37 @@ func toProtoPositions(positions *trip.TripPositionsResponse) []*tripv1.Position 
 	}
 
 	return result
+}
+
+func FromProtoCoordinates(
+	c *tripv1.Coordinates,
+	field string,
+) (trip.Coordinates, error) {
+	if c == nil {
+		return trip.Coordinates{}, fmt.Errorf("%s is required", field)
+	}
+
+	if math.IsNaN(c.Latitude) || math.IsInf(c.Latitude, 0) ||
+		c.Latitude < -90 || c.Latitude > 90 {
+		return trip.Coordinates{}, fmt.Errorf("%s.latitude is invalid", field)
+	}
+
+	if math.IsNaN(c.Longitude) || math.IsInf(c.Longitude, 0) ||
+		c.Longitude < -180 || c.Longitude > 180 {
+		return trip.Coordinates{}, fmt.Errorf("%s.longitude is invalid", field)
+	}
+
+	return trip.Coordinates{
+		Lat: c.Latitude,
+		Lon: c.Longitude,
+	}, nil
+}
+
+func ParseUUID(value, field string) (uuid.UUID, error) {
+	id, err := uuid.Parse(value)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("%s must be a valid UUID", field)
+	}
+
+	return id, nil
 }
