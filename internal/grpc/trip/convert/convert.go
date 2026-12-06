@@ -76,7 +76,7 @@ func TimeFromProto(value *timestamppb.Timestamp) (time.Time, error) {
 	return value.AsTime(), nil
 }
 
-func toProtoPosition(p trip.TripPosition) *tripv1.Position {
+func ToProtoPosition(p trip.TripPosition) *tripv1.Position {
 	return &tripv1.Position{
 		Id:          p.Id,
 		TripId:      p.TripId.String(),
@@ -93,7 +93,7 @@ func ToProtoPositions(positions *trip.TripPositionsResponse) []*tripv1.Position 
 	result := make([]*tripv1.Position, 0, len(positions.Positions))
 
 	for _, position := range positions.Positions {
-		result = append(result, toProtoPosition(position))
+		result = append(result, ToProtoPosition(position))
 	}
 
 	return result
