@@ -49,5 +49,12 @@ func (h *Handler) AddPosition(ctx context.Context, req *tripv1.AddPositionReques
 		return nil, mapper.MapError(err)
 	}
 
+	if tripPosition == nil {
+		return nil, status.Error(
+			codes.Internal,
+			"save positions returned empty result",
+		)
+	}
+
 	return convert.ToProtoPosition(*tripPosition), err
 }

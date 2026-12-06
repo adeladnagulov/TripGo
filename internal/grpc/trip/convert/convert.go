@@ -85,9 +85,9 @@ func ToProtoPosition(p trip.TripPosition) *tripv1.Position {
 	}
 }
 
-func ToProtoPositions(positions *trip.TripPositionsResponse) []*tripv1.Position {
+func ToProtoPositions(positions *trip.TripPositionsResponse) *tripv1.ListPositionsResponse {
 	if positions == nil {
-		return []*tripv1.Position{}
+		return nil
 	}
 
 	result := make([]*tripv1.Position, 0, len(positions.Positions))
@@ -96,7 +96,9 @@ func ToProtoPositions(positions *trip.TripPositionsResponse) []*tripv1.Position 
 		result = append(result, ToProtoPosition(position))
 	}
 
-	return result
+	return &tripv1.ListPositionsResponse{
+		Positions: result,
+	}
 }
 
 func FromProtoCoordinates(
