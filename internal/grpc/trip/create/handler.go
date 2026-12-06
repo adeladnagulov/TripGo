@@ -20,10 +20,7 @@ func NewHandler(uc tripUseCase) *Handler {
 	return &Handler{uc: uc}
 }
 
-func (h *Handler) CreateTrip(
-	ctx context.Context,
-	req *tripv1.CreateTripRequest,
-) (*tripv1.Trip, error) {
+func (h *Handler) CreateTrip(ctx context.Context, req *tripv1.CreateTripRequest) (*tripv1.Trip, error) {
 	if req == nil {
 		return nil, status.Error(
 			codes.InvalidArgument,

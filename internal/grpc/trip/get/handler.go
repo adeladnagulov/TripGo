@@ -1,0 +1,46 @@
+package get
+
+import (
+	"context"
+
+	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
+	"github.com/adeladnagulov/TripGo/internal/grpc/trip/convert"
+	"github.com/adeladnagulov/TripGo/internal/grpc/trip/mapper"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type Handler struct {
+	uc tripUseCase
+}
+
+func NewHandler(uc tripUseCase) *Handler {
+	return &Handler{uc: uc}
+}
+
+func (h *Handler) GetTrip(ctx context.Context, req *tripv1.GetTripRequest) (*tripv1.Trip, error) {
+	if req == nil {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"request is required",
+		)
+	}
+
+	tripID, err := convert.ParseUUID(req.GetTripId(), "trip_id")
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	gettingTrip, err := h.uc.GetTrip(ctx, tripID)
+	if err != nil {
+		return nil, mapper.MapError(err)
+	}
+	if gettingTrip == nil {
+		return nil, status.Error(
+			codes.Internal,
+			"get trip returned empty result",
+		)
+	}
+
+	return convert.ToProtoTrip(gettingTrip), nil
+}
