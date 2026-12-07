@@ -93,7 +93,10 @@ func New(cfg *config.Config) (*Container, error) {
 	tm := txManager.NewTransactionManager(db.Pool, cfg.DatabaseQueryTimeout)
 
 	inQueue := currentlyinqueue.NewInQueue()
-	gateWay := push.NewGateway(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	gateWay, err := push.NewGateway(cfg, logger, meter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create push gateway: %w", err)
+	}
 	wp = workerpool.NewWorkerPool(cfg.PositionQueueSize, inQueue, gateWay, cfg.PushRequestTimeout, cfg.PositionWorkers, logger, poolMetr)
 	tick := ticker.NewRealTicker(cfg.PositionCheckInterval)
 	scan := scanner.NewScanner(cfg.PositionCheckInterval, cfg.PositionStaleAfter, tripRepo, wp, inQueue, tick, logger, scanMeter, poolMetr)
