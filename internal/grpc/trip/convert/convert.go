@@ -66,7 +66,7 @@ func timePtrToProto(value *time.Time) *timestamppb.Timestamp {
 
 func TimeFromProto(value *timestamppb.Timestamp) (time.Time, error) {
 	if value == nil {
-		return time.Time{}, nil
+		return time.Time{}, fmt.Errorf("timestamp is required")
 	}
 
 	if err := value.CheckValid(); err != nil {

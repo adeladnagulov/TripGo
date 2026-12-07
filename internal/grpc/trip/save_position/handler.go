@@ -56,5 +56,5 @@ func (h *Handler) AddPosition(ctx context.Context, req *tripv1.AddPositionReques
 		)
 	}
 
-	return convert.ToProtoPosition(*tripPosition), err
+	return convert.ToProtoPosition(*tripPosition), nil
 }
