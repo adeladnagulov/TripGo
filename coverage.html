@@ -159,33 +159,37 @@
 				
 				<option value="file51">github.com/adeladnagulov/TripGo/internal/infra/telemetry/otel.go (0.0%)</option>
 				
-				<option value="file52">github.com/adeladnagulov/TripGo/internal/repository/trip/trip_repository.go (0.0%)</option>
+				<option value="file52">github.com/adeladnagulov/TripGo/internal/repository/processed_commands/repository.go (0.0%)</option>
 				
-				<option value="file53">github.com/adeladnagulov/TripGo/internal/usecase/trip/create/usecase.go (93.3%)</option>
+				<option value="file53">github.com/adeladnagulov/TripGo/internal/repository/trip/trip_repository.go (0.0%)</option>
 				
-				<option value="file54">github.com/adeladnagulov/TripGo/internal/usecase/trip/finish/usecase.go (96.8%)</option>
+				<option value="file54">github.com/adeladnagulov/TripGo/internal/usecase/trip/create/usecase.go (93.3%)</option>
 				
-				<option value="file55">github.com/adeladnagulov/TripGo/internal/usecase/trip/get/usecase.go (100.0%)</option>
+				<option value="file55">github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command/usecase.go (97.3%)</option>
 				
-				<option value="file56">github.com/adeladnagulov/TripGo/internal/usecase/trip/get_positions/usecase.go (0.0%)</option>
+				<option value="file56">github.com/adeladnagulov/TripGo/internal/usecase/trip/finish/usecase.go (96.8%)</option>
 				
-				<option value="file57">github.com/adeladnagulov/TripGo/internal/usecase/trip/save_position/usecase.go (0.0%)</option>
+				<option value="file57">github.com/adeladnagulov/TripGo/internal/usecase/trip/get/usecase.go (100.0%)</option>
 				
-				<option value="file58">github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue/in_queue.go (82.8%)</option>
+				<option value="file58">github.com/adeladnagulov/TripGo/internal/usecase/trip/get_positions/usecase.go (0.0%)</option>
 				
-				<option value="file59">github.com/adeladnagulov/TripGo/internal/worker/positions/metrics/metrics.go (0.0%)</option>
+				<option value="file59">github.com/adeladnagulov/TripGo/internal/usecase/trip/save_position/usecase.go (0.0%)</option>
 				
-				<option value="file60">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/gateway_mock.go (0.0%)</option>
+				<option value="file60">github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue/in_queue.go (82.8%)</option>
 				
-				<option value="file61">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/stale_trips_getter_mock.go (0.0%)</option>
+				<option value="file61">github.com/adeladnagulov/TripGo/internal/worker/positions/metrics/metrics.go (0.0%)</option>
 				
-				<option value="file62">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/ticker_mock.go (0.0%)</option>
+				<option value="file62">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/gateway_mock.go (0.0%)</option>
 				
-				<option value="file63">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (51.9%)</option>
+				<option value="file63">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/stale_trips_getter_mock.go (0.0%)</option>
 				
-				<option value="file64">github.com/adeladnagulov/TripGo/internal/worker/positions/ticker/ticker.go (0.0%)</option>
+				<option value="file64">github.com/adeladnagulov/TripGo/internal/worker/positions/mocks/ticker_mock.go (0.0%)</option>
 				
-				<option value="file65">github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool/pool.go (95.5%)</option>
+				<option value="file65">github.com/adeladnagulov/TripGo/internal/worker/positions/scanner/scanner.go (51.9%)</option>
+				
+				<option value="file66">github.com/adeladnagulov/TripGo/internal/worker/positions/ticker/ticker.go (0.0%)</option>
+				
+				<option value="file67">github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool/pool.go (95.5%)</option>
 				
 				</select>
 			</div>
@@ -5202,7 +5206,99 @@ func (tp *OTelProviders) Shutdown(ctx context.Context) {
 }
 </pre>
 		
-		<pre class="file" id="file52" style="display: none">package trip
+		<pre class="file" id="file52" style="display: none">package processed_commands
+
+import (
+        "context"
+        "errors"
+        "fmt"
+        "time"
+
+        "github.com/Masterminds/squirrel"
+        txManager "github.com/adeladnagulov/TripGo/internal/infra/postgres/transaction"
+        "github.com/google/uuid"
+        "github.com/jackc/pgx/v5"
+        "github.com/jackc/pgx/v5/pgconn"
+        "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Repository struct {
+        pool         *pgxpool.Pool
+        queryTimeout time.Duration
+}
+
+func NewRepository(pool *pgxpool.Pool, queryTimeout time.Duration) *Repository {
+        <span class="cov0" title="0">return &amp;Repository{
+                pool:         pool,
+                queryTimeout: queryTimeout,
+</span>        }
+}
+
+type dbExecutor interface {
+        Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+        QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func getDbExecutor(ctx context.Context, pool *pgxpool.Pool) dbExecutor {
+        <span class="cov0" title="0">if tx, ok := ctx.Value(txManager.TxKey).(pgx.Tx); ok </span>{
+                <span class="cov0" title="0">return tx
+</span>        }
+        <span class="cov0" title="0">return pool</span>
+}
+
+func (r *Repository) Exists(ctx context.Context, commandID uuid.UUID) (bool, error) {
+        <span class="cov0" title="0">queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+        defer cancel()
+</span>
+        <span class="cov0" title="0">dbExc := getDbExecutor(queryCtx, r.pool)
+</span>
+        <span class="cov0" title="0">query, args, err := squirrel.Select("1").
+                From("processed_commands").
+                Where(squirrel.Eq{"command_id": commandID}).
+                PlaceholderFormat(squirrel.Dollar).
+                ToSql()
+        if err != nil </span>{
+                <span class="cov0" title="0">return false, fmt.Errorf("build exists query: %w", err)
+</span>        }
+
+        <span class="cov0" title="0">var exists int
+        err = dbExc.QueryRow(queryCtx, query, args...).Scan(&amp;exists)
+        if err != nil </span>{
+                <span class="cov0" title="0">if errors.Is(err, pgx.ErrNoRows) </span>{
+                        <span class="cov0" title="0">return false, nil
+</span>                }
+                <span class="cov0" title="0">return false, fmt.Errorf("failed to check processed_commands existence: %w", err)</span>
+        }
+
+        <span class="cov0" title="0">return true, nil</span>
+}
+
+func (r *Repository) Insert(ctx context.Context, commandID uuid.UUID, tripID uuid.UUID) (bool, error) {
+        <span class="cov0" title="0">queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+        defer cancel()
+</span>
+        <span class="cov0" title="0">dbExc := getDbExecutor(queryCtx, r.pool)
+</span>
+        <span class="cov0" title="0">query, args, err := squirrel.Insert("processed_commands").
+                Columns("command_id", "trip_id").
+                Values(commandID, tripID).
+                Suffix("ON CONFLICT (command_id) DO NOTHING").
+                PlaceholderFormat(squirrel.Dollar).
+                ToSql()
+        if err != nil </span>{
+                <span class="cov0" title="0">return false, fmt.Errorf("build insert query: %w", err)
+</span>        }
+
+        <span class="cov0" title="0">tag, err := dbExc.Exec(queryCtx, query, args...)
+        if err != nil </span>{
+                <span class="cov0" title="0">return false, fmt.Errorf("failed to insert into processed_commands: %w", err)
+</span>        }
+
+        <span class="cov0" title="0">return tag.RowsAffected() == 1, nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file53" style="display: none">package trip
 
 import (
         "context"
@@ -5649,7 +5745,7 @@ func (r *Repository) GetStaleTrips(ctx context.Context, staleAfter time.Duration
 }
 </pre>
 		
-		<pre class="file" id="file53" style="display: none">package create
+		<pre class="file" id="file54" style="display: none">package create
 
 import (
         "context"
@@ -5720,7 +5816,132 @@ func (s *CreateUseCase) CreateTrip(ctx context.Context, data trip.TripData) (*tr
 }
 </pre>
 		
-		<pre class="file" id="file54" style="display: none">package finish
+		<pre class="file" id="file55" style="display: none">package create_command
+
+import (
+        "context"
+        "errors"
+        "fmt"
+        "log/slog"
+
+        "github.com/google/uuid"
+        "go.opentelemetry.io/otel/metric"
+
+        "github.com/adeladnagulov/TripGo/internal/domain/trip"
+)
+
+var ErrDuplicateCommand = errors.New("duplicate command")
+
+type Result string
+
+const (
+        ResultCreated   Result = "created"
+        ResultDuplicate Result = "duplicate"
+)
+
+type CreateCommandUseCase struct {
+        commands          processedCommandsRepository
+        creator           tripCreator
+        tm                txManager
+        logger            *slog.Logger
+        commandsProcessed metric.Int64Counter
+}
+
+func NewCreateCommandUseCase(
+        commands processedCommandsRepository,
+        creator tripCreator,
+        tm txManager,
+        logger *slog.Logger,
+        meter metric.Meter,
+) *CreateCommandUseCase {
+        <span class="cov10" title="7">commandsProcessed, err := meter.Int64Counter(
+                "tripgo.commands.processed",
+                metric.WithDescription("successfully processed create trip commands"),
+        )
+        if err != nil </span>{
+                <span class="cov0" title="0">logger.Error("failed to create commands_processed metric", "error", err)
+</span>        }
+
+        <span class="cov10" title="7">return &amp;CreateCommandUseCase{
+                commands:          commands,
+                creator:           creator,
+                tm:                tm,
+                logger:            logger,
+                commandsProcessed: commandsProcessed,
+</span>        }
+}
+
+func (uc *CreateCommandUseCase) Execute(
+        ctx context.Context,
+        commandID uuid.UUID,
+        data trip.TripData,
+) (Result, error) {
+        <span class="cov10" title="7">var result Result
+</span>
+        <span class="cov10" title="7">err := uc.tm.Do(ctx, func(ctx context.Context) error </span>{
+                <span class="cov10" title="7">exists, err := uc.commands.Exists(ctx, commandID)
+                if err != nil </span>{
+                        <span class="cov1" title="1">return fmt.Errorf("check processed command: %w", err)
+</span>                }
+
+                <span class="cov9" title="6">if exists </span>{
+                        <span class="cov1" title="1">result = ResultDuplicate
+                        return nil
+</span>                }
+
+                <span class="cov8" title="5">createdTrip, err := uc.creator.CreateTrip(ctx, data)
+                if err != nil </span>{
+                        <span class="cov1" title="1">return fmt.Errorf("create trip from command: %w", err)
+</span>                }
+
+                <span class="cov7" title="4">if createdTrip == nil </span>{
+                        <span class="cov1" title="1">return errors.New("create trip returned nil")
+</span>                }
+
+                <span class="cov6" title="3">inserted, err := uc.commands.Insert(ctx, commandID, createdTrip.Id)
+                if err != nil </span>{
+                        <span class="cov1" title="1">return fmt.Errorf("save processed command: %w", err)
+</span>                }
+
+                <span class="cov4" title="2">if !inserted </span>{
+                        <span class="cov1" title="1">result = ResultDuplicate
+                        return ErrDuplicateCommand
+</span>                }
+
+                <span class="cov1" title="1">result = ResultCreated
+                return nil</span>
+        })
+
+        <span class="cov10" title="7">if errors.Is(err, ErrDuplicateCommand) </span>{
+                <span class="cov1" title="1">uc.logger.InfoContext(ctx, "command processed as duplicate",
+                        slog.String("command_id", commandID.String()),
+                        slog.String("driver_id", data.DriverId.String()),
+                )
+                return ResultDuplicate, nil
+</span>        }
+
+        <span class="cov9" title="6">if err != nil </span>{
+                <span class="cov7" title="4">uc.logger.WarnContext(ctx, "create command processing error",
+                        slog.String("command_id", commandID.String()),
+                        slog.String("driver_id", data.DriverId.String()),
+                        slog.String("error", err.Error()),
+                )
+                return "", err
+</span>        }
+
+        <span class="cov4" title="2">if result == ResultCreated </span>{
+                <span class="cov1" title="1">uc.commandsProcessed.Add(ctx, 1)
+                uc.logger.InfoContext(ctx, "command processed successfully, trip created",
+                        slog.String("command_id", commandID.String()),
+                        slog.String("driver_id", data.DriverId.String()),
+                )
+</span>        }
+
+        <span class="cov4" title="2">return result, nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file56" style="display: none">package finish
 
 import (
         "context"
@@ -5812,7 +6033,7 @@ func (s *FinishUseCase) FinishTrip(ctx context.Context, id uuid.UUID) (*trip.Tri
 }
 </pre>
 		
-		<pre class="file" id="file55" style="display: none">package get
+		<pre class="file" id="file57" style="display: none">package get
 
 import (
         "context"
@@ -5852,7 +6073,7 @@ func (s *GetUseCase) GetTrip(ctx context.Context, id uuid.UUID) (*trip.Trip, err
 }
 </pre>
 		
-		<pre class="file" id="file56" style="display: none">package getpositions
+		<pre class="file" id="file58" style="display: none">package getpositions
 
 import (
         "context"
@@ -5896,7 +6117,7 @@ func (s *GetPosUseCase) GetPositions(ctx context.Context, tripId uuid.UUID) (*tr
 }
 </pre>
 		
-		<pre class="file" id="file57" style="display: none">package createposition
+		<pre class="file" id="file59" style="display: none">package createposition
 
 import (
         "context"
@@ -5981,7 +6202,7 @@ func (s *SavePositionUseCase) SavePosition(ctx context.Context, tripId uuid.UUID
 }
 </pre>
 		
-		<pre class="file" id="file58" style="display: none">package currentlyinqueue
+		<pre class="file" id="file60" style="display: none">package currentlyinqueue
 
 import (
         "sync"
@@ -6042,7 +6263,7 @@ func (q *InQueue) Cancel(tripID uuid.UUID) {
 </span>}
 </pre>
 		
-		<pre class="file" id="file59" style="display: none">package metrics
+		<pre class="file" id="file61" style="display: none">package metrics
 
 import (
         "context"
@@ -6137,7 +6358,7 @@ func (m *PoolMetrics) RecordDuration(ctx context.Context, duration time.Duration
 </span>}
 </pre>
 		
-		<pre class="file" id="file60" style="display: none">// Code generated by MockGen. DO NOT EDIT.
+		<pre class="file" id="file62" style="display: none">// Code generated by MockGen. DO NOT EDIT.
 // Source: github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool (interfaces: Gateway)
 //
 // Generated by this command:
@@ -6195,7 +6416,7 @@ func (mr *MockGatewayMockRecorder) ReuestPosition(ctx, tripId, driverId any) *go
 </span>}
 </pre>
 		
-		<pre class="file" id="file61" style="display: none">// Code generated by MockGen. DO NOT EDIT.
+		<pre class="file" id="file63" style="display: none">// Code generated by MockGen. DO NOT EDIT.
 // Source: github.com/adeladnagulov/TripGo/internal/worker/positions/scanner (interfaces: StaleTripsGetter)
 //
 // Generated by this command:
@@ -6255,7 +6476,7 @@ func (mr *MockStaleTripsGetterMockRecorder) GetStaleTrips(ctx, staleAfter any) *
 </span>}
 </pre>
 		
-		<pre class="file" id="file62" style="display: none">// Code generated by MockGen. DO NOT EDIT.
+		<pre class="file" id="file64" style="display: none">// Code generated by MockGen. DO NOT EDIT.
 // Source: github.com/adeladnagulov/TripGo/internal/worker/positions/scanner (interfaces: Ticker)
 //
 // Generated by this command:
@@ -6324,7 +6545,7 @@ func (mr *MockTickerMockRecorder) Stop() *gomock.Call {
 </span>}
 </pre>
 		
-		<pre class="file" id="file63" style="display: none">package scanner
+		<pre class="file" id="file65" style="display: none">package scanner
 
 import (
         "context"
@@ -6447,7 +6668,7 @@ func (s *Scanner) enqueue(ctx context.Context, st trip.StaleTrip) {
 }
 </pre>
 		
-		<pre class="file" id="file64" style="display: none">package ticker
+		<pre class="file" id="file66" style="display: none">package ticker
 
 import "time"
 
@@ -6468,7 +6689,7 @@ func (t *realTicker) Stop() {
 </span>}
 </pre>
 		
-		<pre class="file" id="file65" style="display: none">package workerpool
+		<pre class="file" id="file67" style="display: none">package workerpool
 
 import (
         "context"
