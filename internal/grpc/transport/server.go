@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
 
 	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
+	"github.com/adeladnagulov/TripGo/internal/grpc/interceptors"
 )
 
 type Server struct {
@@ -20,15 +23,36 @@ type Server struct {
 	healthServer *health.Server
 	listener     net.Listener
 	addr         string
+	logger       *slog.Logger
 }
 
-func New(addr string, serviceImpl tripv1.TripServiceServer, opts ...grpc.ServerOption) (*Server, error) {
+func New(
+	addr string,
+	serviceImpl tripv1.TripServiceServer,
+	logger *slog.Logger,
+	meter metric.Meter,
+	opts ...grpc.ServerOption,
+) (*Server, error) {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}
 
-	grpcServer := grpc.NewServer(opts...)
+	grpcMetrics, err := interceptors.NewGRPCMetrics(meter)
+	if err != nil {
+		lis.Close()
+		return nil, fmt.Errorf("failed to create grpc metrics: %w", err)
+	}
+
+	unaryChain := grpc.ChainUnaryInterceptor(
+		interceptors.TracingInterceptor("trip-service"),
+		interceptors.LoggingInterceptor(logger, "trip-service"),
+		grpcMetrics.UnaryInterceptor(),
+		interceptors.RecoveryInterceptor(),
+	)
+	allOpts := append([]grpc.ServerOption{unaryChain}, opts...)
+
+	grpcServer := grpc.NewServer(allOpts...)
 
 	tripv1.RegisterTripServiceServer(grpcServer, serviceImpl)
 
@@ -48,16 +72,17 @@ func New(addr string, serviceImpl tripv1.TripServiceServer, opts ...grpc.ServerO
 		healthServer: healthServer,
 		listener:     lis,
 		addr:         addr,
+		logger:       logger,
 	}, nil
 }
 
 func (s *Server) Run() error {
-	log.Printf("gRPC server listening on %s", s.addr)
+	s.logger.Info("gRPC server listening", "addr", s.addr)
 	return s.grpcServer.Serve(s.listener)
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
-	log.Println("Shutting down gRPC server...")
+	s.logger.Info("shutting down gRPC server")
 
 	s.healthServer.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 	s.healthServer.SetServingStatus(

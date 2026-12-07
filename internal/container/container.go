@@ -119,7 +119,7 @@ func New(cfg *config.Config) (*Container, error) {
 	getPossGRPC := gRPCGetPoss.NewHandler(getPossUc)
 	grpcSi := grpcserver.NewServer(createGRPC, getGRPC, finishGRPC, savePosGRPC, getPossGRPC)
 
-	grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi)
+	grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi, logger, meter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize grpc server: %w", err)
 	}
