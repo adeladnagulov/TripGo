@@ -33,6 +33,7 @@ import (
 	"github.com/adeladnagulov/TripGo/internal/http/trip/get"
 	getpositions "github.com/adeladnagulov/TripGo/internal/http/trip/get_positions"
 	createposition "github.com/adeladnagulov/TripGo/internal/http/trip/save_position"
+	"github.com/adeladnagulov/TripGo/internal/infra/kafka"
 	"github.com/adeladnagulov/TripGo/internal/infra/postgres"
 	txManager "github.com/adeladnagulov/TripGo/internal/infra/postgres/transaction"
 	"github.com/adeladnagulov/TripGo/internal/infra/telemetry"
@@ -50,14 +51,15 @@ import (
 )
 
 type Container struct {
-	srv     *http.Server
-	grpcSrv *transport.Server
-	cfg     *config.Config
-	db      *postgres.DB
-	tracer  *telemetry.OTelProviders
-	wp      *workerpool.WorkerPool
-	scan    *scanner.Scanner
-	gateWay *push.Gateway
+	srv           *http.Server
+	grpcSrv       *transport.Server
+	cfg           *config.Config
+	db            *postgres.DB
+	tracer        *telemetry.OTelProviders
+	wp            *workerpool.WorkerPool
+	scan          *scanner.Scanner
+	gateWay       *push.Gateway
+	eventProducer *kafka.Producer
 }
 
 func New(cfg *config.Config) (*Container, error) {
@@ -100,9 +102,13 @@ func New(cfg *config.Config) (*Container, error) {
 	wp = workerpool.NewWorkerPool(cfg.PositionQueueSize, inQueue, gateWay, cfg.PushRequestTimeout, cfg.PositionWorkers, logger, poolMetr)
 	tick := ticker.NewRealTicker(cfg.PositionCheckInterval)
 	scan := scanner.NewScanner(cfg.PositionCheckInterval, cfg.PositionStaleAfter, tripRepo, wp, inQueue, tick, logger, scanMeter, poolMetr)
+	eventProducer, err := kafka.NewProducer(cfg, meter)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka producer: %w", err)
+	}
 
 	createUc := createUsecase.NewCreateUseCase(tripRepo, tm, logger, meter)
-	finishUc := finishUsecase.NewFinishUseCase(tripRepo, tm, logger, meter)
+	finishUc := finishUsecase.NewFinishUseCase(tripRepo, tm, logger, meter, eventProducer)
 	getUc := getUsecase.NewGetUseCase(tripRepo, logger)
 	savePosUc := savePositionUsecase.NewSavePositionUseCase(tripRepo, tm, logger, inQueue, meter)
 	getPossUc := getPositionsUsecase.NewGetUseCase(tripRepo, logger)
@@ -167,7 +173,17 @@ func New(cfg *config.Config) (*Container, error) {
 		WriteTimeout:      cfg.HttpWriteTimeout,
 		IdleTimeout:       cfg.HttpIdleTimeout,
 	}
-	return &Container{srv: srv, grpcSrv: grpcSrv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan, gateWay: gateWay}, nil
+	return &Container{
+		srv:           srv,
+		grpcSrv:       grpcSrv,
+		cfg:           cfg,
+		db:            db,
+		tracer:        provider,
+		wp:            wp,
+		scan:          scan,
+		gateWay:       gateWay,
+		eventProducer: eventProducer,
+	}, nil
 }
 
 func (c *Container) Run() {
@@ -233,6 +249,8 @@ func (c *Container) Run() {
 				log.Printf("Transport shutdown error: %v", err)
 			}
 		}
+
+		c.eventProducer.Close()
 
 		scannerCancel()
 		select {

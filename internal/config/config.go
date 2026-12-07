@@ -36,7 +36,8 @@ type Config struct {
 	GRPCAddr                 string        `env:"GRPC_ADDR" envDefault:":9091"`
 	PushGRPCAddr             string        `env:"PUSH_GRPC_ADDR" envDefault:"localhost:24905"`
 	BrokerBrokers            string        `env:"BROKER_BROKERS" envDefault:"localhost:24092"`
-	// TRIP_EVENTS_TOPIC=trip.events.v1
+	TripEventsTopic          string        `env:"TRIP_EVENTS_TOPIC" envDefault:"trip.events.v1"`
+	KafkaPublishTimeout      time.Duration `env:"KAFKA_PUBLISH_TIMEOUT" envDefault:"5s"`
 	// TRIP_COMMANDS_TOPIC=trip.commands.v1
 	// TRIP_COMMANDS_DLQ_TOPIC=trip.commands.v1.dlq
 	// CONSUMER_GROUP=trip-service
