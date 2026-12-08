@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
-	"github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command"
+	"github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 )
 
 type Header struct {
@@ -92,23 +92,36 @@ func NewConsumer(
 
 func (c *Consumer) Run(ctx context.Context) error {
 	for {
-		msgs, err := c.client.PollRecords(ctx, c.maxPollRecords)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				c.logger.Info("consumer loop stopped: context canceled")
-				return nil
-			}
-			c.logger.Error("poll records failed", "error", err)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(1 * time.Second):
-				continue
-			}
+		msgs, pollErr := c.client.PollRecords(ctx, c.maxPollRecords)
+
+		if ctx.Err() != nil {
+			c.client.AllowRebalance()
+			c.logger.Info("consumer loop stopped: context canceled")
+			return nil
 		}
 
 		if len(msgs) == 0 {
+			c.client.AllowRebalance()
+
+			if pollErr != nil {
+				c.logger.Error("poll records failed", "error", pollErr)
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(time.Second):
+					continue
+				}
+			}
+
 			continue
+		}
+
+		if pollErr != nil {
+			c.logger.Warn(
+				"poll returned records together with partition fetch errors; processing available records",
+				"error", pollErr,
+				"records", len(msgs),
+			)
 		}
 
 		partitions := make(map[int32][]Message)
@@ -131,21 +144,26 @@ func (c *Consumer) Run(ctx context.Context) error {
 				defer c.partitionSem.Release(1)
 
 				if err := c.processPartition(ctx, pID, pMsgs); err != nil {
-					errChan <- err
+					errChan <- fmt.Errorf("process partition %d: %w", pID, err)
 				}
 			}(partID, partMsgs)
 		}
 
 		wg.Wait()
+		close(errChan)
 
 		c.client.AllowRebalance()
 
-		select {
-		case err := <-errChan:
-			c.logger.Error("critical error in partition processing, stopping consumer", "error", err)
-			return err
-		default:
-			// Ошибок нет, продолжаем цикл
+		var processingErr error
+		for err := range errChan {
+			processingErr = errors.Join(processingErr, err)
+		}
+		if processingErr != nil {
+			c.logger.Error(
+				"critical error in partition processing, stopping consumer",
+				"error", processingErr,
+			)
+			return processingErr
 		}
 	}
 }
@@ -164,22 +182,19 @@ func (c *Consumer) processPartition(ctx context.Context, partitionID int32, msgs
 		}
 
 		msgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.processTimeout)
-
-		result, err := c.handler.Handle(msgCtx, msg.Value)
+		result, handleErr := c.handler.Handle(msgCtx, msg.Value)
+		cancel()
 
 		var metricValue string
-
-		if err != nil {
+		if handleErr != nil {
 			reason := "processing_error"
 			var procErr *ProcessingError
-			if errors.As(err, &procErr) {
+			if errors.As(handleErr, &procErr) {
 				reason = procErr.Reason
 			}
 
-			dlqErr := c.dlq.Publish(msgCtx, msg, reason, err)
-			if dlqErr != nil {
-				cancel()
-				return fmt.Errorf("dlq publish failed: %w", dlqErr)
+			if err := c.publishToDLQ(ctx, msg, reason, handleErr); err != nil {
+				return fmt.Errorf("publish failed message to DLQ: %w", err)
 			}
 
 			c.logger.Info("message sent to DLQ successfully",
@@ -190,43 +205,51 @@ func (c *Consumer) processPartition(ctx context.Context, partitionID int32, msgs
 			metricValue = "dlq"
 		} else {
 			switch result {
-			case create_command.ResultCreated:
+			case createcommand.ResultCreated:
 				metricValue = "ok"
-			case create_command.ResultDuplicate:
+			case createcommand.ResultDuplicate:
 				metricValue = "duplicate"
 			default:
-				dlqErr := c.dlq.Publish(msgCtx, msg, "unknown_result", fmt.Errorf("unknown result: %v", result))
-				if dlqErr != nil {
-					cancel()
-					return fmt.Errorf("dlq publish failed for unknown result: %w", dlqErr)
+				unknownResultErr := fmt.Errorf("unknown command handler result: %q", result)
+				if err := c.publishToDLQ(ctx, msg, "unknown_result", unknownResultErr); err != nil {
+					return fmt.Errorf("publish unknown-result message to DLQ: %w", err)
 				}
 				metricValue = "dlq"
 			}
 		}
-
-		cancel()
 
 		results = append(results, processResult{msg: msg, metric: metricValue})
 	}
 
 	if len(results) > 0 {
 		msgsToCommit := make([]Message, len(results))
-		for i, r := range results {
-			msgsToCommit[i] = r.msg
+		for i, result := range results {
+			msgsToCommit[i] = result.msg
 		}
 
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.processTimeout)
 		err := c.client.CommitRecords(commitCtx, msgsToCommit)
 		cancel()
-
 		if err != nil {
 			return fmt.Errorf("commit records failed: %w", err)
 		}
 
-		for _, r := range results {
-			c.metrics.RecordConsumed(r.metric)
+		for _, result := range results {
+			c.metrics.RecordConsumed(result.metric)
 		}
 	}
 
 	return nil
+}
+
+func (c *Consumer) publishToDLQ(
+	ctx context.Context,
+	msg Message,
+	reason string,
+	cause error,
+) error {
+	dlqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.processTimeout)
+	defer cancel()
+
+	return c.dlq.Publish(dlqCtx, msg, reason, cause)
 }

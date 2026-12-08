@@ -7,7 +7,7 @@
 //
 
 // Package create_command_test is a generated GoMock package.
-package create_command_test
+package createcommand_test
 
 import (
 	context "context"

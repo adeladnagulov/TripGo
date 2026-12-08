@@ -4,11 +4,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	"github.com/adeladnagulov/TripGo/internal/http/helper/decode"
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/adeladnagulov/TripGo/internal/domain/trip"
+	"github.com/adeladnagulov/TripGo/internal/http/helper/decode"
 )
 
 func TestMapError(t *testing.T) {

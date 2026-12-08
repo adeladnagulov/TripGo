@@ -1,4 +1,4 @@
-package create_command
+package createcommand
 
 import (
 	"context"

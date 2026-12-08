@@ -6,7 +6,6 @@ import (
 	"log"
 	"log/slog"
 	"net"
-	"time"
 
 	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
@@ -109,8 +108,4 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 func (s *Server) GetAddr() string {
 	return s.listener.Addr().String()
-}
-
-func shutdownContext(timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), timeout)
 }

@@ -9,17 +9,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/adeladnagulov/TripGo/internal/config"
-	domaintrip "github.com/adeladnagulov/TripGo/internal/domain/trip"
-
 	"github.com/twmb/franz-go/pkg/kgo"
-
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/adeladnagulov/TripGo/internal/config"
+	domaintrip "github.com/adeladnagulov/TripGo/internal/domain/trip"
 )
 
 //go:generate mockgen -source ${GOFILE} -destination mocks_test.go -package ${GOPACKAGE}

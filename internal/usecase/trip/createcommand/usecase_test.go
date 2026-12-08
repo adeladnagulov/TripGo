@@ -1,4 +1,4 @@
-package create_command_test
+package createcommand_test
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	"github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command"
+	"github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 )
 
 func TestCreateCommandUseCase_Execute(t *testing.T) {
@@ -41,7 +41,7 @@ func TestCreateCommandUseCase_Execute(t *testing.T) {
 	tests := []struct {
 		name           string
 		setup          func(repo *MockprocessedCommandsRepository, creator *MocktripCreator, tm *MocktxManager)
-		wantResult     create_command.Result
+		wantResult     createcommand.Result
 		wantErrIs      error
 		wantErrContain string
 	}{
@@ -55,7 +55,7 @@ func TestCreateCommandUseCase_Execute(t *testing.T) {
 				creator.EXPECT().CreateTrip(gomock.Any(), gomock.Any()).Return(&trip.Trip{Id: tripID}, nil)
 				repo.EXPECT().Insert(gomock.Any(), commandID, tripID).Return(true, nil)
 			},
-			wantResult: create_command.ResultCreated,
+			wantResult: createcommand.ResultCreated,
 		},
 		{
 			name: "duplicate: fast path (already exists)",
@@ -65,7 +65,7 @@ func TestCreateCommandUseCase_Execute(t *testing.T) {
 				})
 				repo.EXPECT().Exists(gomock.Any(), commandID).Return(true, nil)
 			},
-			wantResult: create_command.ResultDuplicate,
+			wantResult: createcommand.ResultDuplicate,
 		},
 		{
 			name: "duplicate: race condition (ON CONFLICT DO NOTHING)",
@@ -77,7 +77,7 @@ func TestCreateCommandUseCase_Execute(t *testing.T) {
 				creator.EXPECT().CreateTrip(gomock.Any(), gomock.Any()).Return(&trip.Trip{Id: tripID}, nil)
 				repo.EXPECT().Insert(gomock.Any(), commandID, tripID).Return(false, nil)
 			},
-			wantResult: create_command.ResultDuplicate,
+			wantResult: createcommand.ResultDuplicate,
 		},
 		{
 			name: "error: failed to check existence",
@@ -133,7 +133,7 @@ func TestCreateCommandUseCase_Execute(t *testing.T) {
 
 			tt.setup(mockRepo, mockCreator, mockTm)
 
-			uc := create_command.NewCreateCommandUseCase(mockRepo, mockCreator, mockTm, logger, meter)
+			uc := createcommand.NewCreateCommandUseCase(mockRepo, mockCreator, mockTm, logger, meter)
 
 			result, err := uc.Execute(ctx, commandID, testData)
 
@@ -145,7 +145,7 @@ func TestCreateCommandUseCase_Execute(t *testing.T) {
 				if tt.wantErrContain != "" {
 					assert.ErrorContains(t, err, tt.wantErrContain)
 				}
-				assert.Equal(t, create_command.Result(""), result)
+				assert.Equal(t, createcommand.Result(""), result)
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, tt.wantResult, result)

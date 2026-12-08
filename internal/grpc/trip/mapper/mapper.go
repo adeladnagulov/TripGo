@@ -3,10 +3,11 @@ package mapper
 import (
 	"errors"
 
-	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	"github.com/adeladnagulov/TripGo/internal/http/domainerror"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/adeladnagulov/TripGo/internal/domain/trip"
+	"github.com/adeladnagulov/TripGo/internal/http/domainerror"
 )
 
 func MapError(err error) error {

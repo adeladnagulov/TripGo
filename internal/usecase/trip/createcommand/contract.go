@@ -1,4 +1,4 @@
-package create_command
+package createcommand
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 type processedCommandsRepository interface {
 	Exists(ctx context.Context, commandID uuid.UUID) (bool, error)
-	Insert(ctx context.Context, commandID uuid.UUID, tripID uuid.UUID) (bool, error)
+	Insert(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
 }
 
 type tripCreator interface {

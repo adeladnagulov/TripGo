@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command"
+	"github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 )
 
 type Handler struct {
@@ -20,7 +20,7 @@ func NewHandler(uc commandExecutor) *Handler {
 func (h *Handler) Handle(
 	ctx context.Context,
 	payload []byte,
-) (create_command.Result, error) {
+) (createcommand.Result, error) {
 	command, err := decodeCommand(payload)
 	if err != nil {
 		return "", &ProcessingError{

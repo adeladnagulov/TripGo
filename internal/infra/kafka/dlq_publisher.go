@@ -85,6 +85,7 @@ func (p *DLQPublisher) Close() {
 		p.writer.Close()
 	}
 }
+
 func (p *DLQPublisher) Publish(
 	ctx context.Context,
 	msg tripcommands.Message,

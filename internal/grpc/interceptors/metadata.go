@@ -34,13 +34,3 @@ func (c metadataCarrier) Keys() []string {
 	}
 	return keys
 }
-
-func rpcMethod(info any) string {
-	type withFullMethod interface {
-		FullMethod() string
-	}
-	if i, ok := info.(withFullMethod); ok {
-		return i.FullMethod()
-	}
-	return "unknown"
-}

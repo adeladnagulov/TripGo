@@ -43,6 +43,8 @@ type Config struct {
 	ConsumerGroup                 string        `env:"CONSUMER_GROUP" envDefault:"trip-service"`
 	ConsumerMaxParallelPartitions int           `env:"CONSUMER_MAX_PARALLEL_PARTITIONS" envDefault:"4"`
 	ConsumerPollRecords           int           `env:"CONSUMER_POLL_RECORDS" envDefault:"100"`
+	ConsumerProcessTimeout        time.Duration `env:"CONSUMER_PROCESS_TIMEOUT" envDefault:"5s"`
+	ConsumerLagTimeout            time.Duration `env:"CONSUMER_LAG_TIMEOUT" envDefault:"5s"`
 }
 
 func NewConfig() (*Config, error) {

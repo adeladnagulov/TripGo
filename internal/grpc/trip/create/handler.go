@@ -3,13 +3,13 @@ package create
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	domaintrip "github.com/adeladnagulov/TripGo/internal/domain/trip"
 	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
 	"github.com/adeladnagulov/TripGo/internal/grpc/trip/convert"
 	"github.com/adeladnagulov/TripGo/internal/grpc/trip/mapper"
-
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type Handler struct {

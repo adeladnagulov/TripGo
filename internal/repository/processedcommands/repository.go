@@ -1,4 +1,4 @@
-package processed_commands
+package processedcommands
 
 import (
 	"context"
@@ -7,11 +7,12 @@ import (
 	"time"
 
 	"github.com/Masterminds/squirrel"
-	txManager "github.com/adeladnagulov/TripGo/internal/infra/postgres/transaction"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	txManager "github.com/adeladnagulov/TripGo/internal/infra/postgres/transaction"
 )
 
 type Repository struct {
@@ -65,7 +66,7 @@ func (r *Repository) Exists(ctx context.Context, commandID uuid.UUID) (bool, err
 	return true, nil
 }
 
-func (r *Repository) Insert(ctx context.Context, commandID uuid.UUID, tripID uuid.UUID) (bool, error) {
+func (r *Repository) Insert(ctx context.Context, commandID, tripID uuid.UUID) (bool, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()
 

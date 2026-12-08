@@ -4,15 +4,16 @@ import (
 	"context"
 	"testing"
 
-	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
-	"github.com/adeladnagulov/TripGo/internal/grpc/trip/create"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gomock "go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/adeladnagulov/TripGo/internal/domain/trip"
+	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
+	"github.com/adeladnagulov/TripGo/internal/grpc/trip/create"
 )
 
 func requireGRPCCode(t *testing.T, err error, expectedCode codes.Code) {

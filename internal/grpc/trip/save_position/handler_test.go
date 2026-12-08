@@ -5,9 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
-	saveposition "github.com/adeladnagulov/TripGo/internal/grpc/trip/save_position"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,6 +12,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/adeladnagulov/TripGo/internal/domain/trip"
+	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
+	saveposition "github.com/adeladnagulov/TripGo/internal/grpc/trip/save_position"
 )
 
 func requireGRPCCode(t *testing.T, err error, expectedCode codes.Code) {

@@ -85,12 +85,12 @@ func TestDLQPublisher_Publish_PreservesMessageAndAddsHeaders(t *testing.T) {
 
 	publisher := &DLQPublisher{
 		writer:  writer,
-		topic:   "trip.commands.v1.dlq",
+		topic:   TopicCommandsDLQ,
 		timeout: time.Second,
 	}
 
 	original := tripcommands.Message{
-		Topic:     "trip.commands.v1",
+		Topic:     TopicCommands,
 		Partition: 2,
 		Offset:    42,
 		Key:       []byte("driver-123"),
@@ -126,7 +126,7 @@ func TestDLQPublisher_Publish_PreservesMessageAndAddsHeaders(t *testing.T) {
 
 	got := records[0]
 
-	if got.Topic != "trip.commands.v1.dlq" {
+	if got.Topic != TopicCommandsDLQ {
 		t.Errorf("wrong topic: %s", got.Topic)
 	}
 
@@ -159,7 +159,7 @@ func TestDLQPublisher_Publish_PreservesMessageAndAddsHeaders(t *testing.T) {
 	expectedHeaders := map[string]string{
 		"dlq.reason":             "decode_error",
 		"dlq.error":              "invalid JSON",
-		"dlq.original_topic":     "trip.commands.v1",
+		"dlq.original_topic":     TopicCommands,
 		"dlq.original_partition": "2",
 		"dlq.original_offset":    "42",
 	}
@@ -206,12 +206,12 @@ func TestDLQPublisher_Publish_ReturnsBrokerError(t *testing.T) {
 
 	publisher := &DLQPublisher{
 		writer:  writer,
-		topic:   "trip.commands.v1.dlq",
+		topic:   TopicCommandsDLQ,
 		timeout: time.Second,
 	}
 
 	msg := tripcommands.Message{
-		Topic: "trip.commands.v1",
+		Topic: TopicCommands,
 		Key:   []byte("driver-123"),
 		Value: []byte(`{}`),
 	}

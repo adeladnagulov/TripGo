@@ -14,7 +14,7 @@ import (
 	reflect "reflect"
 
 	trip "github.com/adeladnagulov/TripGo/internal/domain/trip"
-	create_command "github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command"
+	create_command "github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )

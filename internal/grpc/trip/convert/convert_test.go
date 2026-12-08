@@ -5,13 +5,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/adeladnagulov/TripGo/internal/domain/trip"
+	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
 )
 
 func TestToProtoTrip(t *testing.T) {
@@ -153,6 +154,8 @@ func Test_toProtoCoordinates(t *testing.T) {
 }
 
 func TestFromProtoCoordinates(t *testing.T) {
+	errLatitudeInvalid := "start_point.latitude is invalid"
+	errLongitudeInvalid := "start_point.longitude is invalid"
 	tests := []struct {
 		name    string
 		input   *tripv1.Coordinates
@@ -182,47 +185,47 @@ func TestFromProtoCoordinates(t *testing.T) {
 		{
 			name:    "latitude NaN",
 			input:   &tripv1.Coordinates{Latitude: math.NaN(), Longitude: 0},
-			wantErr: "start_point.latitude is invalid",
+			wantErr: errLatitudeInvalid,
 		},
 		{
 			name:    "latitude +Inf",
 			input:   &tripv1.Coordinates{Latitude: math.Inf(1), Longitude: 0},
-			wantErr: "start_point.latitude is invalid",
+			wantErr: errLatitudeInvalid,
 		},
 		{
 			name:    "latitude -Inf",
 			input:   &tripv1.Coordinates{Latitude: math.Inf(-1), Longitude: 0},
-			wantErr: "start_point.latitude is invalid",
+			wantErr: errLatitudeInvalid,
 		},
 		{
 			name:    "latitude too big",
 			input:   &tripv1.Coordinates{Latitude: 90.0001, Longitude: 0},
-			wantErr: "start_point.latitude is invalid",
+			wantErr: errLatitudeInvalid,
 		},
 		{
 			name:    "latitude too small",
 			input:   &tripv1.Coordinates{Latitude: -90.0001, Longitude: 0},
-			wantErr: "start_point.latitude is invalid",
+			wantErr: errLatitudeInvalid,
 		},
 		{
 			name:    "longitude NaN",
 			input:   &tripv1.Coordinates{Latitude: 0, Longitude: math.NaN()},
-			wantErr: "start_point.longitude is invalid",
+			wantErr: errLongitudeInvalid,
 		},
 		{
 			name:    "longitude +Inf",
 			input:   &tripv1.Coordinates{Latitude: 0, Longitude: math.Inf(1)},
-			wantErr: "start_point.longitude is invalid",
+			wantErr: errLongitudeInvalid,
 		},
 		{
 			name:    "longitude too big",
 			input:   &tripv1.Coordinates{Latitude: 0, Longitude: 180.0001},
-			wantErr: "start_point.longitude is invalid",
+			wantErr: errLongitudeInvalid,
 		},
 		{
 			name:    "longitude too small",
 			input:   &tripv1.Coordinates{Latitude: 0, Longitude: -180.0001},
-			wantErr: "start_point.longitude is invalid",
+			wantErr: errLongitudeInvalid,
 		},
 	}
 
@@ -425,7 +428,7 @@ func TestToProtoPositions(t *testing.T) {
 
 func TestParseUUID(t *testing.T) {
 	valid := uuid.New()
-
+	errInvalidUUID := "trip_id must be a valid UUID"
 	tests := []struct {
 		name    string
 		value   string
@@ -433,9 +436,9 @@ func TestParseUUID(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid", value: valid.String(), want: valid},
-		{name: "empty", value: "", wantErr: "trip_id must be a valid UUID"},
-		{name: "garbage", value: "not-a-uuid", wantErr: "trip_id must be a valid UUID"},
-		{name: "too short", value: "123", wantErr: "trip_id must be a valid UUID"},
+		{name: "empty", value: "", wantErr: errInvalidUUID},
+		{name: "garbage", value: "not-a-uuid", wantErr: errInvalidUUID},
+		{name: "too short", value: "123", wantErr: errInvalidUUID},
 	}
 
 	for _, tt := range tests {

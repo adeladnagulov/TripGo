@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -12,7 +13,15 @@ import (
 
 	"github.com/adeladnagulov/TripGo/internal/consumer/tripcommands"
 	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	"github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command"
+	"github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
+)
+
+const (
+	TopicCommands    = "trip.commands.v1"
+	TopicCommandsDLQ = "trip.commands.v1.dlq"
+
+	HeaderContentType      = "content-type"
+	HeaderContentTypeValue = "application/json"
 )
 
 type fakeKafkaClient struct {
@@ -83,13 +92,13 @@ func (f *fakeCommandExecutor) Execute(
 	ctx context.Context,
 	commandID uuid.UUID,
 	data trip.TripData,
-) (create_command.Result, error) {
+) (createcommand.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.calls++
 
-	return create_command.ResultCreated, nil
+	return createcommand.ResultCreated, nil
 }
 
 func (f *fakeCommandExecutor) Calls() int {
@@ -129,7 +138,7 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 
 	dlqPublisher := &DLQPublisher{
 		writer:  writer,
-		topic:   "trip.commands.v1.dlq",
+		topic:   TopicCommandsDLQ,
 		timeout: time.Second,
 	}
 
@@ -146,21 +155,21 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 	driverID := "8860b315-ec86-42eb-a17c-7c163d721ff5"
 
 	brokenMessage := tripcommands.Message{
-		Topic:     "trip.commands.v1",
+		Topic:     TopicCommands,
 		Partition: 2,
 		Offset:    10,
 		Key:       []byte(driverID),
 		Value:     []byte(`{"command_id":`),
 		Headers: []tripcommands.Header{
 			{
-				Key:   "content-type",
+				Key:   HeaderContentType,
 				Value: []byte("application/json"),
 			},
 		},
 	}
 
 	validMessage := tripcommands.Message{
-		Topic:     "trip.commands.v1",
+		Topic:     TopicCommands,
 		Partition: 2,
 		Offset:    11,
 		Key:       []byte(driverID),
@@ -181,7 +190,7 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 		}`),
 		Headers: []tripcommands.Header{
 			{
-				Key:   "content-type",
+				Key:   HeaderContentType,
 				Value: []byte("application/json"),
 			},
 		},
@@ -205,7 +214,8 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 		metrics,
 		logger,
 		2,
-		time.Second, 100)
+		time.Second, 100,
+	)
 	if err != nil {
 		t.Fatalf("NewConsumer() error = %v", err)
 	}
@@ -224,7 +234,7 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 
 	dlqRecord := dlqRecords[0]
 
-	if dlqRecord.Topic != "trip.commands.v1.dlq" {
+	if dlqRecord.Topic != TopicCommandsDLQ {
 		t.Errorf("wrong DLQ topic: %s", dlqRecord.Topic)
 	}
 
@@ -236,14 +246,14 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 		t.Error("original value was changed")
 	}
 
-	contentType, ok := findHeader(dlqRecord, "content-type")
+	contentType, ok := findHeader(dlqRecord, HeaderContentType)
 	if !ok || string(contentType) != "application/json" {
 		t.Error("original content-type header was not preserved")
 	}
 
 	expectedHeaders := map[string]string{
 		"dlq.reason":             "decode_error",
-		"dlq.original_topic":     "trip.commands.v1",
+		"dlq.original_topic":     TopicCommands,
 		"dlq.original_partition": "2",
 		"dlq.original_offset":    "10",
 	}
@@ -309,5 +319,78 @@ func TestConsumer_InvalidMessageSentToDLQAndNextMessageProcessed(t *testing.T) {
 
 	if got := metrics.Count("ok"); got != 1 {
 		t.Errorf("expected ok metric = 1, got %d", got)
+	}
+}
+
+func TestConsumer_DLQFailureDoesNotCommitOrProcessNextMessage(t *testing.T) {
+	writer := &captureDLQWriter{err: errors.New("broker unavailable")}
+	dlqPublisher := &DLQPublisher{
+		writer:  writer,
+		topic:   TopicCommandsDLQ,
+		timeout: time.Second,
+	}
+
+	executor := &fakeCommandExecutor{}
+	handler := tripcommands.NewHandler(executor)
+	metrics := newFakeConsumerMetrics()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	userID := "5cb72c04-7650-45c9-a79b-bcdba0631e0c"
+	driverID := "8860b315-ec86-42eb-a17c-7c163d721ff5"
+	bad := tripcommands.Message{
+		Topic:     TopicCommands,
+		Partition: 1,
+		Offset:    20,
+		Key:       []byte(driverID),
+		Value:     []byte(`{"command_id":`),
+	}
+	good := tripcommands.Message{
+		Topic:     TopicCommands,
+		Partition: 1,
+		Offset:    21,
+		Key:       []byte(driverID),
+		Value: []byte(`{
+			"command_id": "3a7c1e55-2f90-4b6d-9a11-6d4e0f2b8c73",
+			"user_id": "` + userID + `",
+			"driver_id": "` + driverID + `",
+			"start_point": {"latitude": 59.9398, "longitude": 30.3146},
+			"end_point": {"latitude": 59.9290, "longitude": 30.3626},
+			"price": 1450,
+			"issued_at": "2026-08-24T12:00:00Z"
+		}`),
+	}
+
+	kafkaClient := &fakeKafkaClient{
+		messages: []tripcommands.Message{bad, good},
+	}
+	consumer, err := tripcommands.NewConsumer(
+		kafkaClient,
+		handler,
+		dlqPublisher,
+		metrics,
+		logger,
+		1,
+		time.Second,
+		100,
+	)
+	if err != nil {
+		t.Fatalf("NewConsumer() error = %v", err)
+	}
+
+	runErr := consumer.Run(context.Background())
+	if runErr == nil {
+		t.Fatal("expected consumer to stop when DLQ publish fails")
+	}
+	if !errors.Is(runErr, writer.err) {
+		t.Errorf("consumer error %v does not wrap DLQ error %v", runErr, writer.err)
+	}
+	if got := executor.Calls(); got != 0 {
+		t.Errorf("the following valid message must not be processed, got %d calls", got)
+	}
+	if got := len(kafkaClient.CommittedRecords()); got != 0 {
+		t.Errorf("offsets must not be committed after DLQ failure, got %d commits", got)
+	}
+	if got := len(writer.Records()); got != 0 {
+		t.Errorf("failed DLQ publish must not save a record, got %d", got)
 	}
 }

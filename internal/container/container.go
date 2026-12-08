@@ -13,9 +13,12 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
+	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/adeladnagulov/TripGo/api"
 	"github.com/adeladnagulov/TripGo/internal/config"
+	"github.com/adeladnagulov/TripGo/internal/consumer/tripcommands"
 	"github.com/adeladnagulov/TripGo/internal/gateway/push"
 	"github.com/adeladnagulov/TripGo/internal/grpc/grpcserver"
 	"github.com/adeladnagulov/TripGo/internal/grpc/transport"
@@ -37,8 +40,10 @@ import (
 	"github.com/adeladnagulov/TripGo/internal/infra/postgres"
 	txManager "github.com/adeladnagulov/TripGo/internal/infra/postgres/transaction"
 	"github.com/adeladnagulov/TripGo/internal/infra/telemetry"
+	processedcommands "github.com/adeladnagulov/TripGo/internal/repository/processedcommands"
 	"github.com/adeladnagulov/TripGo/internal/repository/trip"
 	createUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/create"
+	createCommandUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 	finishUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/finish"
 	getUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/get"
 	getPositionsUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/get_positions"
@@ -60,9 +65,28 @@ type Container struct {
 	scan          *scanner.Scanner
 	gateWay       *push.Gateway
 	eventProducer *kafka.Producer
+
+	commandConsumer    *tripcommands.Consumer
+	commandKafkaClient *kafka.CommandConsumerAdapter
+	dlqPublisher       *kafka.DLQPublisher
 }
 
 func New(cfg *config.Config) (*Container, error) {
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
+
+	var cleanupFns []func()
+	initialized := false
+	defer func() {
+		if initialized {
+			return
+		}
+		for i := len(cleanupFns) - 1; i >= 0; i-- {
+			cleanupFns[i]()
+		}
+	}()
+
 	connectCtx, cancel := context.WithTimeout(context.Background(), cfg.DatabaseConnectTimeout)
 	defer cancel()
 
@@ -70,8 +94,20 @@ func New(cfg *config.Config) (*Container, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to init tracer: %w", err)
 	}
+	cleanupFns = append(cleanupFns, func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shutdownCancel()
+		provider.Shutdown(shutdownCtx)
+	})
+
 	logger := telemetry.NewLogger(config.ParseLodLevel(cfg.LogLevel))
-	meter := provider.Meter.Meter(cfg.OtelServiceName)
+	var meter metric.Meter
+	if provider.Meter != nil {
+		meter = provider.Meter.Meter(cfg.OtelServiceName)
+	} else {
+		logger.Warn("OpenTelemetry metrics exporter is unavailable; metrics are disabled")
+		meter = metricnoop.NewMeterProvider().Meter(cfg.OtelServiceName)
+	}
 	scanMeter, err := metrics.NewScannerMetrics(meter)
 	if err != nil {
 		return nil, fmt.Errorf("failed create scanMeter: %v", err)
@@ -88,8 +124,9 @@ func New(cfg *config.Config) (*Container, error) {
 
 	db, err := postgres.NewDB(connectCtx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load storage: %v", err)
+		return nil, fmt.Errorf("failed to load storage: %w", err)
 	}
+	cleanupFns = append(cleanupFns, db.Close)
 
 	tripRepo := trip.NewTripRepository(db.Pool, cfg.DatabaseQueryTimeout)
 	tm := txManager.NewTransactionManager(db.Pool, cfg.DatabaseQueryTimeout)
@@ -99,6 +136,7 @@ func New(cfg *config.Config) (*Container, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create push gateway: %w", err)
 	}
+	cleanupFns = append(cleanupFns, func() { _ = gateWay.Close() })
 	wp = workerpool.NewWorkerPool(cfg.PositionQueueSize, inQueue, gateWay, cfg.PushRequestTimeout, cfg.PositionWorkers, logger, poolMetr)
 	tick := ticker.NewRealTicker(cfg.PositionCheckInterval)
 	scan := scanner.NewScanner(cfg.PositionCheckInterval, cfg.PositionStaleAfter, tripRepo, wp, inQueue, tick, logger, scanMeter, poolMetr)
@@ -106,6 +144,7 @@ func New(cfg *config.Config) (*Container, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create kafka producer: %w", err)
 	}
+	cleanupFns = append(cleanupFns, eventProducer.Close)
 
 	createUc := createUsecase.NewCreateUseCase(tripRepo, tm, logger, meter)
 	finishUc := finishUsecase.NewFinishUseCase(tripRepo, tm, logger, meter, eventProducer)
@@ -128,23 +167,18 @@ func New(cfg *config.Config) (*Container, error) {
 	getPossGRPC := gRPCGetPoss.NewHandler(getPossUc)
 	grpcSi := grpcserver.NewServer(createGRPC, getGRPC, finishGRPC, savePosGRPC, getPossGRPC)
 
-	grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi, logger, meter)
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize grpc server: %w", err)
-	}
-
 	specPath := "contracts/openapi/trip-service.openapi.yaml"
 	specData, err := os.ReadFile(specPath)
 	if err != nil {
-		log.Printf("Failed to read openapi spec from %s: %v", specPath, err)
+		return nil, fmt.Errorf("read OpenAPI spec %q: %w", specPath, err)
 	}
 	loader := openapi3.NewLoader()
 	swagger, err := loader.LoadFromData(specData)
 	if err != nil {
-		log.Printf("Failed to load swagger spec: %v", err)
+		return nil, fmt.Errorf("load OpenAPI spec: %w", err)
 	}
 	if err := swagger.Validate(loader.Context); err != nil {
-		log.Printf("Swagger spec is invalid: %v", err)
+		return nil, fmt.Errorf("validate OpenAPI spec: %w", err)
 	}
 	swagger.Servers = nil
 
@@ -173,21 +207,76 @@ func New(cfg *config.Config) (*Container, error) {
 		WriteTimeout:      cfg.HttpWriteTimeout,
 		IdleTimeout:       cfg.HttpIdleTimeout,
 	}
+
+	// Kafka command processing pipeline.
+	processedCommandsRepo := processedcommands.NewRepository(
+		db.Pool,
+		cfg.DatabaseQueryTimeout,
+	)
+	createCommandUc := createCommandUsecase.NewCreateCommandUseCase(
+		processedCommandsRepo,
+		createUc,
+		tm,
+		logger,
+		meter,
+	)
+	commandHandler := tripcommands.NewHandler(createCommandUc)
+
+	commandKafkaClient, err := kafka.NewCommandConsumer(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create Kafka command consumer: %w", err)
+	}
+	cleanupFns = append(cleanupFns, commandKafkaClient.Close)
+
+	dlqPublisher, err := kafka.NewDLQPublisher(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create Kafka DLQ publisher: %w", err)
+	}
+	cleanupFns = append(cleanupFns, dlqPublisher.Close)
+
+	commandMetrics, err := kafka.NewCommandMetrics(meter, commandKafkaClient)
+	if err != nil {
+		return nil, fmt.Errorf("create Kafka command metrics: %w", err)
+	}
+
+	commandConsumer, err := tripcommands.NewConsumer(
+		commandKafkaClient,
+		commandHandler,
+		dlqPublisher,
+		commandMetrics,
+		logger,
+		int64(cfg.ConsumerMaxParallelPartitions),
+		cfg.ConsumerProcessTimeout,
+		cfg.ConsumerPollRecords,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create trip command consumer: %w", err)
+	}
+
+	grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi, logger, meter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize grpc server: %w", err)
+	}
+
+	initialized = true
 	return &Container{
-		srv:           srv,
-		grpcSrv:       grpcSrv,
-		cfg:           cfg,
-		db:            db,
-		tracer:        provider,
-		wp:            wp,
-		scan:          scan,
-		gateWay:       gateWay,
-		eventProducer: eventProducer,
+		srv:                srv,
+		grpcSrv:            grpcSrv,
+		cfg:                cfg,
+		db:                 db,
+		tracer:             provider,
+		wp:                 wp,
+		scan:               scan,
+		gateWay:            gateWay,
+		eventProducer:      eventProducer,
+		commandConsumer:    commandConsumer,
+		commandKafkaClient: commandKafkaClient,
+		dlqPublisher:       dlqPublisher,
 	}, nil
 }
 
 func (c *Container) Run() {
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() {
 		log.Printf("Starting server on %s", c.srv.Addr)
 		if err := c.srv.ListenAndServe(); err != nil {
@@ -214,6 +303,15 @@ func (c *Container) Run() {
 		c.scan.Run(scannerCtx)
 	}()
 
+	consumerCtx, consumerCancel := context.WithCancel(context.Background())
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		if err := c.commandConsumer.Run(consumerCtx); err != nil {
+			errCh <- fmt.Errorf("kafka command consumer failed: %w", err)
+		}
+	}()
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(quit)
@@ -223,9 +321,11 @@ func (c *Container) Run() {
 		log.Println("shutting down gracefully")
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("server failed to start or crashed: %v", err)
+			log.Printf("server or background worker failed: %v", err)
 		}
 	}
+
+	consumerCancel()
 
 	shutdownDone := make(chan struct{})
 	go func() {
@@ -251,6 +351,16 @@ func (c *Container) Run() {
 		}
 
 		c.eventProducer.Close()
+
+		select {
+		case <-consumerDone:
+			log.Println("Kafka command consumer stopped")
+		case <-shutdownCtx.Done():
+			log.Printf("Kafka consumer shutdown deadline exceeded: %v", shutdownCtx.Err())
+			<-consumerDone
+		}
+		c.commandKafkaClient.Close()
+		c.dlqPublisher.Close()
 
 		scannerCancel()
 		select {
@@ -290,6 +400,6 @@ func (c *Container) Run() {
 		log.Println("Server exited gracefully")
 	case <-time.After(c.cfg.ShutdownTimeout):
 		log.Println("Overall shutdown budget exceeded, forcing exit")
-		os.Exit(1)
+		return
 	}
 }

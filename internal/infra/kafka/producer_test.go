@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	domaintrip "github.com/adeladnagulov/TripGo/internal/domain/trip"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.uber.org/mock/gomock"
+
+	domaintrip "github.com/adeladnagulov/TripGo/internal/domain/trip"
 )
 
 func newTestProducer(t *testing.T, writer recordWriter) *Producer {

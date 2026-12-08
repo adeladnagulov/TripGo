@@ -5,10 +5,11 @@ import (
 	"math"
 	"time"
 
-	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/adeladnagulov/TripGo/internal/domain/trip"
+	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
 )
 
 func ToProtoTrip(t *trip.Trip) *tripv1.Trip {

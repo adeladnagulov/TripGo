@@ -13,7 +13,7 @@ import (
 
 	"github.com/adeladnagulov/TripGo/internal/consumer/tripcommands"
 	"github.com/adeladnagulov/TripGo/internal/domain/trip"
-	"github.com/adeladnagulov/TripGo/internal/usecase/trip/create_command"
+	"github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 )
 
 func TestHandler_Handle_ValidCommand(t *testing.T) {
@@ -51,12 +51,12 @@ func TestHandler_Handle_ValidCommand(t *testing.T) {
 
 	mockUC.EXPECT().
 		Execute(ctx, commandID, gomock.AssignableToTypeOf(trip.TripData{})).
-		Return(create_command.ResultCreated, nil).
+		Return(createcommand.ResultCreated, nil).
 		Times(1)
 
 	handler := tripcommands.NewHandler(mockUC)
 	result, err := handler.Handle(ctx, payloadBytes)
 
 	require.NoError(t, err, "Handle не должен возвращать ошибку для валидной команды")
-	assert.Equal(t, create_command.ResultCreated, result, "Ожидаемый результат - успешное создание")
+	assert.Equal(t, createcommand.ResultCreated, result, "Ожидаемый результат - успешное создание")
 }
