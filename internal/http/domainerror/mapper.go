@@ -23,7 +23,7 @@ func Problem(err error, r *http.Request) (int, api.Problem) {
 	host := getRoutePattern(r)
 	typeConflict := "about:blank"
 	switch {
-	case isValidationError(err):
+	case IsValidationError(err):
 		detail := "invalid request body or parameters"
 		return http.StatusBadRequest, api.BadRequest{
 			Type:     typeConflict,
@@ -76,7 +76,7 @@ func Problem(err error, r *http.Request) (int, api.Problem) {
 	}
 }
 
-func isValidationError(err error) bool {
+func IsValidationError(err error) bool {
 	if err == nil {
 		return false
 	}
