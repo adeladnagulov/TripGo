@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/adeladnagulov/TripGo/api"
 	"github.com/adeladnagulov/TripGo/internal/config"
+	"github.com/adeladnagulov/TripGo/internal/gateway/push"
 	server "github.com/adeladnagulov/TripGo/internal/http"
 	"github.com/adeladnagulov/TripGo/internal/http/health"
 	"github.com/adeladnagulov/TripGo/internal/http/helper/response"
@@ -22,6 +24,8 @@ import (
 	"github.com/adeladnagulov/TripGo/internal/http/trip/create"
 	"github.com/adeladnagulov/TripGo/internal/http/trip/finish"
 	"github.com/adeladnagulov/TripGo/internal/http/trip/get"
+	getpositions "github.com/adeladnagulov/TripGo/internal/http/trip/get_positions"
+	createposition "github.com/adeladnagulov/TripGo/internal/http/trip/save_position"
 	"github.com/adeladnagulov/TripGo/internal/infra/postgres"
 	txManager "github.com/adeladnagulov/TripGo/internal/infra/postgres/transaction"
 	"github.com/adeladnagulov/TripGo/internal/infra/telemetry"
@@ -29,13 +33,23 @@ import (
 	createUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/create"
 	finishUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/finish"
 	getUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/get"
+	getPositionsUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/get_positions"
+	savePositionUsecase "github.com/adeladnagulov/TripGo/internal/usecase/trip/save_position"
+	currentlyinqueue "github.com/adeladnagulov/TripGo/internal/worker/positions/currently_in_queue"
+	"github.com/adeladnagulov/TripGo/internal/worker/positions/metrics"
+	"github.com/adeladnagulov/TripGo/internal/worker/positions/scanner"
+	"github.com/adeladnagulov/TripGo/internal/worker/positions/ticker"
+	workerpool "github.com/adeladnagulov/TripGo/internal/worker/positions/worker_pool"
 )
 
 type Container struct {
-	srv    *http.Server
-	cfg    *config.Config
-	db     *postgres.DB
-	tracer *telemetry.OTelProviders
+	srv     *http.Server
+	cfg     *config.Config
+	db      *postgres.DB
+	tracer  *telemetry.OTelProviders
+	wp      *workerpool.WorkerPool
+	scan    *scanner.Scanner
+	gateWay *push.Gateway
 }
 
 func New(cfg *config.Config) (*Container, error) {
@@ -48,6 +62,19 @@ func New(cfg *config.Config) (*Container, error) {
 	}
 	logger := telemetry.NewLogger(config.ParseLodLevel(cfg.LogLevel))
 	meter := provider.Meter.Meter(cfg.OtelServiceName)
+	scanMeter, err := metrics.NewScannerMetrics(meter)
+	if err != nil {
+		return nil, fmt.Errorf("failed create scanMeter: %v", err)
+	}
+	var wp *workerpool.WorkerPool
+	poolMetr, err := metrics.NewPoolMetrics(
+		meter,
+		func() int { return wp.GetQueueSize() },
+		func() int64 { return wp.GetActiveWorkers() },
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed create poolMetrics: %v", err)
+	}
 
 	db, err := postgres.NewDB(connectCtx, cfg)
 	if err != nil {
@@ -57,15 +84,25 @@ func New(cfg *config.Config) (*Container, error) {
 	tripRepo := trip.NewTripRepository(db.Pool, cfg.DatabaseQueryTimeout)
 	tm := txManager.NewTransactionManager(db.Pool, cfg.DatabaseQueryTimeout)
 
+	inQueue := currentlyinqueue.NewInQueue()
+	gateWay := push.NewGateway(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	wp = workerpool.NewWorkerPool(cfg.PositionQueueSize, inQueue, gateWay, cfg.PushRequestTimeout, cfg.PositionWorkers, logger, poolMetr)
+	tick := ticker.NewRealTicker(cfg.PositionCheckInterval)
+	scan := scanner.NewScanner(cfg.PositionCheckInterval, cfg.PositionStaleAfter, tripRepo, wp, inQueue, tick, logger, scanMeter, poolMetr)
+
 	createUc := createUsecase.NewCreateUseCase(tripRepo, tm, logger, meter)
 	finishUc := finishUsecase.NewFinishUseCase(tripRepo, tm, logger, meter)
 	getUc := getUsecase.NewGetUseCase(tripRepo, logger)
+	savePosUc := savePositionUsecase.NewSavePositionUseCase(tripRepo, tm, logger, inQueue, meter)
+	getPossUc := getPositionsUsecase.NewGetUseCase(tripRepo, logger)
 
 	createH := create.NewHandler(createUc)
 	finishH := finish.NewHandler(finishUc)
 	getH := get.NewHandler(getUc)
 	healthH := health.NewHandler(db.Pool)
-	si := server.NewServerInterface(getH, createH, finishH, healthH)
+	createPosH := createposition.NewHandler(savePosUc)
+	getPossH := getpositions.NewHandler(getPossUc)
+	si := server.NewServerInterface(getH, createH, finishH, healthH, createPosH, getPossH)
 
 	specPath := "contracts/openapi/trip-service.openapi.yaml"
 	specData, err := os.ReadFile(specPath)
@@ -107,11 +144,10 @@ func New(cfg *config.Config) (*Container, error) {
 		WriteTimeout:      cfg.HttpWriteTimeout,
 		IdleTimeout:       cfg.HttpIdleTimeout,
 	}
-	return &Container{srv: srv, cfg: cfg, db: db, tracer: provider}, nil
+	return &Container{srv: srv, cfg: cfg, db: db, tracer: provider, wp: wp, scan: scan, gateWay: gateWay}, nil
 }
 
 func (c *Container) Run() {
-	defer c.db.Close()
 	srvErrCh := make(chan error, 1)
 	go func() {
 		log.Printf("Starting server on %s", c.srv.Addr)
@@ -120,8 +156,22 @@ func (c *Container) Run() {
 		}
 	}()
 
+	scannerCtx, scannerCancel := context.WithCancel(context.Background())
+	defer scannerCancel()
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+
+	c.wp.Start(workerCtx)
+
+	scannerDone := make(chan struct{})
+	go func() {
+		defer close(scannerDone)
+		c.scan.Run(scannerCtx)
+	}()
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(quit)
 
 	select {
 	case <-quit:
@@ -132,15 +182,56 @@ func (c *Container) Run() {
 		}
 	}
 
-	shotdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
-	defer cancel()
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
 
-	if c.tracer != nil {
-		defer c.tracer.Shutdown(shotdownCtx)
-	}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.ShutdownTimeout)
+		defer cancel()
 
-	if err := c.srv.Shutdown(shotdownCtx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
+		if err := c.srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Server forced to shutdown: %v", err)
+			_ = c.srv.Close()
+		}
+
+		scannerCancel()
+		select {
+		case <-scannerDone:
+			log.Println("scanner stopped")
+		case <-shutdownCtx.Done():
+			log.Printf("scanner shutdown deadline exceeded: %v", shutdownCtx.Err())
+		}
+
+		if err := c.wp.Stop(shutdownCtx); err != nil {
+			log.Printf("worker pool shutdown deadline exceeded: %v", err)
+		}
+		workerCancel()
+
+		c.gateWay.Close()
+
+		dbClosed := make(chan struct{})
+		go func() {
+			c.db.Close()
+			close(dbClosed)
+		}()
+
+		select {
+		case <-dbClosed:
+		case <-shutdownCtx.Done():
+			log.Printf("db.Close() deadline exceeded: %v", shutdownCtx.Err())
+		}
+
+		if c.tracer != nil {
+			c.tracer.Shutdown(shutdownCtx)
+		}
+		log.Println("Internal shutdown finished")
+	}()
+
+	select {
+	case <-shutdownDone:
+		log.Println("Server exited gracefully")
+	case <-time.After(c.cfg.ShutdownTimeout):
+		log.Println("Overall shutdown budget exceeded, forcing exit")
+		os.Exit(1)
 	}
-	log.Println("Server exited gracefully")
 }
