@@ -3,6 +3,7 @@ package getpositions_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,7 @@ import (
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/adeladnagulov/TripGo/internal/domain/trip"
 	tripv1 "github.com/adeladnagulov/TripGo/internal/generated/trip/v1"
@@ -58,6 +60,17 @@ func TestHandler_ListPositions(t *testing.T) {
 			},
 			req:      validReq,
 			wantCode: codes.NotFound,
+		},
+		{
+			name:  "have limitation parameters",
+			setup: func(uc *MocktripUseCase) {},
+			req: &tripv1.ListPositionsRequest{
+				TripId: testUUID.String(),
+				From:   timestamppb.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)),
+				To:     timestamppb.New(time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)),
+				Limit:  10,
+			},
+			wantCode: codes.InvalidArgument,
 		},
 	}
 

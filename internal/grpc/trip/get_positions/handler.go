@@ -27,6 +27,15 @@ func (h *Handler) ListPositions(ctx context.Context, req *tripv1.ListPositionsRe
 		)
 	}
 
+	if req.GetFrom() != nil ||
+		req.GetTo() != nil ||
+		req.GetLimit() != 0 {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"position filters (from, to, limit) are not supported yet",
+		)
+	}
+
 	tripID, err := convert.ParseUUID(req.GetTripId(), "trip_id")
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
