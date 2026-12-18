@@ -2,6 +2,10 @@ GO ?= go
 BINARY ?= bin/trip-service
 
 PROTOC ?= protoc
+LOCAL_BIN := $(CURDIR)/bin
+
+PROTOC_GEN_GO := $(LOCAL_BIN)/protoc-gen-go
+PROTOC_GEN_GO_GRPC := $(LOCAL_BIN)/protoc-gen-go-grpc
 
 GO_BIN := $(shell $(GO) env GOBIN)
 ifeq ($(strip $(GO_BIN)),)
@@ -19,7 +23,7 @@ export $(shell grep -v '^#' .env | cut -d= -f1)
 install: ## Скачать зависимости и установить инструменты
 	$(GO) mod download
 
-generate: ## Вся кодогенерация: OpenAPI, mocks, protobuf
+generate: proto-tools ## Вся кодогенерация: OpenAPI, mocks, protobuf
 	$(GO) tool oapi-codegen \
 		-generate types,chi-server \
 		-package api \
@@ -35,6 +39,8 @@ generate: ## Вся кодогенерация: OpenAPI, mocks, protobuf
 	mkdir -p internal/generated
 
 	$(PROTOC) \
+		--plugin=protoc-gen-go=$(abspath $(PROTOC_GEN_GO)) \
+		--plugin=protoc-gen-go-grpc=$(abspath $(PROTOC_GEN_GO_GRPC)) \
 		--go_out=internal/generated --go_opt=paths=source_relative \
 		--go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
 		-I contracts/proto \
@@ -76,3 +82,11 @@ psql: ## Подключиться к базе данных через интер
 
 install-tools:
 	$(GO) install tool
+
+
+.PHONY: proto-tools
+
+proto-tools:
+	mkdir -p $(LOCAL_BIN)
+	$(GO) build -o $(PROTOC_GEN_GO) google.golang.org/protobuf/cmd/protoc-gen-go
+	$(GO) build -o $(PROTOC_GEN_GO_GRPC) google.golang.org/grpc/cmd/protoc-gen-go-grpc

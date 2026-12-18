@@ -14,7 +14,7 @@ import (
 	reflect "reflect"
 
 	trip "github.com/adeladnagulov/TripGo/internal/domain/trip"
-	create_command "github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
+	createcommand "github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -44,10 +44,10 @@ func (m *MockcommandExecutor) EXPECT() *MockcommandExecutorMockRecorder {
 }
 
 // Execute mocks base method.
-func (m *MockcommandExecutor) Execute(ctx context.Context, commandID uuid.UUID, data trip.TripData) (create_command.Result, error) {
+func (m *MockcommandExecutor) Execute(ctx context.Context, commandID uuid.UUID, data trip.TripData) (createcommand.Result, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Execute", ctx, commandID, data)
-	ret0, _ := ret[0].(create_command.Result)
+	ret0, _ := ret[0].(createcommand.Result)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
