@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/adeladnagulov/TripGo/internal/config"
@@ -195,6 +196,20 @@ func (p *Producer) PublishTripCompleted(
 				Value: []byte("application/json"),
 			},
 		},
+	}
+
+	carrier := propagation.MapCarrier{}
+
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+
+	for key, value := range carrier {
+		record.Headers = append(
+			record.Headers,
+			kgo.RecordHeader{
+				Key:   key,
+				Value: []byte(value),
+			},
+		)
 	}
 
 	if err := p.writer.Produce(ctx, record); err != nil {

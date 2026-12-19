@@ -6,9 +6,15 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/adeladnagulov/TripGo/internal/usecase/trip/createcommand"
@@ -168,7 +174,11 @@ func (c *Consumer) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Consumer) processPartition(ctx context.Context, partitionID int32, msgs []Message) error {
+func (c *Consumer) processPartition(
+	ctx context.Context,
+	partitionID int32,
+	msgs []Message,
+) error {
 	sort.Slice(msgs, func(i, j int) bool {
 		return msgs[i].Offset < msgs[j].Offset
 	})
@@ -177,79 +187,198 @@ func (c *Consumer) processPartition(ctx context.Context, partitionID int32, msgs
 
 	for _, msg := range msgs {
 		if ctx.Err() != nil {
-			c.logger.Info("context canceled, stopping partition processing to allow graceful shutdown")
+			c.logger.Info(
+				"context canceled, stopping partition processing",
+				"partition", partitionID,
+			)
 			break
 		}
 
-		msgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.processTimeout)
-		result, handleErr := c.handler.Handle(msgCtx, msg.Value)
-		cancel()
-
-		var metricValue string
-		if handleErr != nil {
-			reason := "processing_error"
-			var procErr *ProcessingError
-			if errors.As(handleErr, &procErr) {
-				reason = procErr.Reason
-			}
-
-			if err := c.publishToDLQ(ctx, msg, reason, handleErr); err != nil {
-				return fmt.Errorf("publish failed message to DLQ: %w", err)
-			}
-
-			c.logger.Info("message sent to DLQ successfully",
-				"partition", partitionID,
-				"offset", msg.Offset,
-				"reason", reason,
+		metricValue, err := c.processMessage(
+			ctx,
+			partitionID,
+			msg,
+		)
+		if err != nil {
+			return fmt.Errorf(
+				"process message partition=%d offset=%d: %w",
+				partitionID,
+				msg.Offset,
+				err,
 			)
-			metricValue = "dlq"
-		} else {
-			switch result {
-			case createcommand.ResultCreated:
-				metricValue = "ok"
-			case createcommand.ResultDuplicate:
-				metricValue = "duplicate"
-			default:
-				unknownResultErr := fmt.Errorf("unknown command handler result: %q", result)
-				if err := c.publishToDLQ(ctx, msg, "unknown_result", unknownResultErr); err != nil {
-					return fmt.Errorf("publish unknown-result message to DLQ: %w", err)
-				}
-				metricValue = "dlq"
-			}
 		}
 
-		results = append(results, processResult{msg: msg, metric: metricValue})
+		results = append(
+			results,
+			processResult{
+				msg:    msg,
+				metric: metricValue,
+			},
+		)
 	}
 
-	if len(results) > 0 {
-		msgsToCommit := make([]Message, len(results))
-		for i, result := range results {
-			msgsToCommit[i] = result.msg
-		}
+	if len(results) == 0 {
+		return nil
+	}
 
-		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.processTimeout)
-		err := c.client.CommitRecords(commitCtx, msgsToCommit)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("commit records failed: %w", err)
-		}
+	msgsToCommit := make([]Message, len(results))
 
-		for _, result := range results {
-			c.metrics.RecordConsumed(result.metric)
-		}
+	for i, result := range results {
+		msgsToCommit[i] = result.msg
+	}
+
+	commitCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		c.processTimeout,
+	)
+	defer cancel()
+
+	if err := c.client.CommitRecords(
+		commitCtx,
+		msgsToCommit,
+	); err != nil {
+		return fmt.Errorf("commit records failed: %w", err)
+	}
+
+	for _, result := range results {
+		c.metrics.RecordConsumed(result.metric)
 	}
 
 	return nil
 }
 
-func (c *Consumer) publishToDLQ(
-	ctx context.Context,
+func (c *Consumer) processMessage(
+	parentCtx context.Context,
+	partitionID int32,
 	msg Message,
-	reason string,
-	cause error,
-) error {
-	dlqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.processTimeout)
+) (string, error) {
+	msgCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(parentCtx),
+		c.processTimeout,
+	)
 	defer cancel()
 
-	return c.dlq.Publish(dlqCtx, msg, reason, cause)
+	carrier := propagation.MapCarrier{}
+
+	for _, header := range msg.Headers {
+		carrier.Set(
+			strings.ToLower(header.Key),
+			string(header.Value),
+		)
+	}
+
+	msgCtx = otel.GetTextMapPropagator().Extract(
+		msgCtx,
+		carrier,
+	)
+
+	msgCtx, span := otel.Tracer(
+		"tripgo/consumer/kafka",
+	).Start(
+		msgCtx,
+		"process command",
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String(
+				"messaging.destination.name",
+				msg.Topic,
+			),
+			attribute.Int(
+				"messaging.kafka.partition",
+				int(msg.Partition),
+			),
+			attribute.Int64(
+				"messaging.kafka.offset",
+				msg.Offset,
+			),
+		),
+	)
+	defer span.End()
+
+	result, err := c.handler.Handle(msgCtx, msg.Value)
+
+	if err != nil {
+		span.RecordError(err)
+
+		reason := "processing_error"
+
+		var procErr *ProcessingError
+		if errors.As(err, &procErr) {
+			reason = procErr.Reason
+		}
+
+		dlqErr := c.dlq.Publish(
+			msgCtx,
+			msg,
+			reason,
+			err,
+		)
+
+		if dlqErr != nil {
+			span.RecordError(dlqErr)
+			span.SetStatus(codes.Error, dlqErr.Error())
+
+			return "", fmt.Errorf(
+				"dlq publish failed: %w",
+				dlqErr,
+			)
+		}
+
+		span.SetStatus(
+			codes.Error,
+			"message sent to DLQ",
+		)
+
+		c.logger.InfoContext(
+			msgCtx,
+			"message sent to DLQ successfully",
+			"partition", partitionID,
+			"offset", msg.Offset,
+			"reason", reason,
+		)
+
+		return "dlq", nil
+	}
+
+	switch result {
+	case createcommand.ResultCreated:
+		span.SetStatus(codes.Ok, "")
+		return "ok", nil
+
+	case createcommand.ResultDuplicate:
+		span.SetStatus(codes.Ok, "")
+		return "duplicate", nil
+
+	default:
+		unknownErr := fmt.Errorf(
+			"unknown handler result: %v",
+			result,
+		)
+
+		span.RecordError(unknownErr)
+
+		dlqErr := c.dlq.Publish(
+			msgCtx,
+			msg,
+			"unknown_result",
+			unknownErr,
+		)
+
+		if dlqErr != nil {
+			span.RecordError(dlqErr)
+			span.SetStatus(codes.Error, dlqErr.Error())
+
+			return "", fmt.Errorf(
+				"dlq publish failed for unknown result: %w",
+				dlqErr,
+			)
+		}
+
+		span.SetStatus(
+			codes.Error,
+			"unknown result sent to DLQ",
+		)
+
+		return "dlq", nil
+	}
 }
