@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -66,9 +67,10 @@ type Container struct {
 	gateWay       *push.Gateway
 	eventProducer *kafka.Producer
 
-	commandConsumer    *tripcommands.Consumer
-	commandKafkaClient *kafka.CommandConsumerAdapter
-	dlqPublisher       *kafka.DLQPublisher
+	commandHandler *tripcommands.Handler
+	commandMetrics *kafka.CommandMetrics
+	lagProvider    *kafka.ConsumerLagProvider
+	logger         *slog.Logger
 }
 
 func New(cfg *config.Config) (*Container, error) {
@@ -222,35 +224,11 @@ func New(cfg *config.Config) (*Container, error) {
 	)
 	commandHandler := tripcommands.NewHandler(createCommandUc)
 
-	commandKafkaClient, err := kafka.NewCommandConsumer(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("create Kafka command consumer: %w", err)
-	}
-	cleanupFns = append(cleanupFns, commandKafkaClient.Close)
+	lagProvider := kafka.NewConsumerLagProvider()
 
-	dlqPublisher, err := kafka.NewDLQPublisher(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("create Kafka DLQ publisher: %w", err)
-	}
-	cleanupFns = append(cleanupFns, dlqPublisher.Close)
-
-	commandMetrics, err := kafka.NewCommandMetrics(meter, commandKafkaClient)
+	commandMetrics, err := kafka.NewCommandMetrics(meter, lagProvider)
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka command metrics: %w", err)
-	}
-
-	commandConsumer, err := tripcommands.NewConsumer(
-		commandKafkaClient,
-		commandHandler,
-		dlqPublisher,
-		commandMetrics,
-		logger,
-		int64(cfg.ConsumerMaxParallelPartitions),
-		cfg.ConsumerProcessTimeout,
-		cfg.ConsumerPollRecords,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("create trip command consumer: %w", err)
 	}
 
 	grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi, logger, meter)
@@ -260,23 +238,114 @@ func New(cfg *config.Config) (*Container, error) {
 
 	initialized = true
 	return &Container{
-		srv:                srv,
-		grpcSrv:            grpcSrv,
-		cfg:                cfg,
-		db:                 db,
-		tracer:             provider,
-		wp:                 wp,
-		scan:               scan,
-		gateWay:            gateWay,
-		eventProducer:      eventProducer,
-		commandConsumer:    commandConsumer,
-		commandKafkaClient: commandKafkaClient,
-		dlqPublisher:       dlqPublisher,
+		srv:            srv,
+		grpcSrv:        grpcSrv,
+		cfg:            cfg,
+		db:             db,
+		tracer:         provider,
+		wp:             wp,
+		scan:           scan,
+		gateWay:        gateWay,
+		eventProducer:  eventProducer,
+		commandHandler: commandHandler,
+		commandMetrics: commandMetrics,
+		lagProvider:    lagProvider,
+		logger:         logger,
 	}, nil
 }
 
+func (c *Container) runKafkaConsumerOnce(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	commandKafkaClient, err := kafka.NewCommandConsumer(c.cfg)
+	if err != nil {
+		return fmt.Errorf("create Kafka command consumer: %w", err)
+	}
+	defer commandKafkaClient.Close()
+
+	c.lagProvider.Set(commandKafkaClient)
+	defer c.lagProvider.Set(nil)
+
+	dlqPublisher, err := kafka.NewDLQPublisher(c.cfg)
+	if err != nil {
+		return fmt.Errorf("create Kafka DLQ publisher: %w", err)
+	}
+	defer dlqPublisher.Close()
+
+	consumer, err := tripcommands.NewConsumer(
+		commandKafkaClient,
+		c.commandHandler,
+		dlqPublisher,
+		c.commandMetrics,
+		c.logger,
+		int64(c.cfg.ConsumerMaxParallelPartitions),
+		c.cfg.ConsumerProcessTimeout,
+		c.cfg.ConsumerPollRecords,
+	)
+	if err != nil {
+		return fmt.Errorf("create trip command consumer: %w", err)
+	}
+
+	c.logger.Info("Kafka command consumer started",
+		"group", c.cfg.ConsumerGroup,
+		"topic", c.cfg.TripCommandsTopic,
+	)
+
+	return consumer.Run(ctx)
+}
+
+func (c *Container) runKafkaConsumer(ctx context.Context) {
+	const (
+		initialBackoff = time.Second
+		maxBackoff     = 30 * time.Second
+	)
+
+	backoff := initialBackoff
+
+	for ctx.Err() == nil {
+		startedAt := time.Now()
+
+		err := c.runKafkaConsumerOnce(ctx)
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		if err == nil {
+			err = errors.New("Kafka consumer stopped unexpectedly")
+		}
+
+		c.logger.Error(
+			"Kafka command consumer stopped; will retry",
+			"error", err,
+			"retry_in", backoff,
+		)
+
+		if time.Since(startedAt) > 5*time.Minute {
+			backoff = initialBackoff
+		}
+
+		timer := time.NewTimer(backoff)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+
+		case <-timer.C:
+		}
+
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+}
+
 func (c *Container) Run() {
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 2)
 	go func() {
 		log.Printf("Starting server on %s", c.srv.Addr)
 		if err := c.srv.ListenAndServe(); err != nil {
@@ -305,11 +374,10 @@ func (c *Container) Run() {
 
 	consumerCtx, consumerCancel := context.WithCancel(context.Background())
 	consumerDone := make(chan struct{})
+
 	go func() {
 		defer close(consumerDone)
-		if err := c.commandConsumer.Run(consumerCtx); err != nil {
-			errCh <- fmt.Errorf("kafka command consumer failed: %w", err)
-		}
+		c.runKafkaConsumer(consumerCtx)
 	}()
 
 	quit := make(chan os.Signal, 1)
@@ -359,8 +427,6 @@ func (c *Container) Run() {
 			log.Printf("Kafka consumer shutdown deadline exceeded: %v", shutdownCtx.Err())
 			<-consumerDone
 		}
-		c.commandKafkaClient.Close()
-		c.dlqPublisher.Close()
 
 		scannerCancel()
 		select {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -11,7 +12,7 @@ import (
 	"github.com/adeladnagulov/TripGo/internal/consumer/tripcommands"
 )
 
-type consumerLagReader interface {
+type ConsumerLagReader interface {
 	ConsumerLag(ctx context.Context) (int64, error)
 }
 
@@ -19,11 +20,13 @@ type CommandMetrics struct {
 	consumed metric.Int64Counter
 }
 
+var _ ConsumerLagReader = (*CommandConsumerAdapter)(nil)
+
 var _ tripcommands.Metrics = (*CommandMetrics)(nil)
 
 func NewCommandMetrics(
 	meter metric.Meter,
-	lagReader consumerLagReader,
+	lagReader ConsumerLagReader,
 ) (*CommandMetrics, error) {
 	if meter == nil {
 		return nil, errors.New("meter is required")
@@ -66,4 +69,33 @@ func (m *CommandMetrics) RecordConsumed(result string) {
 		1,
 		metric.WithAttributes(attribute.String("result", result)),
 	)
+}
+
+type ConsumerLagProvider struct {
+	mu     sync.RWMutex
+	reader ConsumerLagReader
+}
+
+func NewConsumerLagProvider() *ConsumerLagProvider {
+	return &ConsumerLagProvider{}
+}
+
+func (p *ConsumerLagProvider) Set(reader ConsumerLagReader) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.reader = reader
+}
+
+var _ ConsumerLagReader = (*ConsumerLagProvider)(nil)
+
+func (p *ConsumerLagProvider) ConsumerLag(ctx context.Context) (int64, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if p.reader == nil {
+		return 0, errors.New("Kafka consumer is unavailable")
+	}
+
+	return p.reader.ConsumerLag(ctx)
 }

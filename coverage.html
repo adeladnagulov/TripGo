@@ -159,7 +159,7 @@
 				
 				<option value="file51">github.com/adeladnagulov/TripGo/internal/http/trip/save_position/handler.go (0.0%)</option>
 				
-				<option value="file52">github.com/adeladnagulov/TripGo/internal/infra/kafka/command_metrics.go (0.0%)</option>
+				<option value="file52">github.com/adeladnagulov/TripGo/internal/infra/kafka/command_metrics.go (46.9%)</option>
 				
 				<option value="file53">github.com/adeladnagulov/TripGo/internal/infra/kafka/consumer.go (0.0%)</option>
 				
@@ -1427,6 +1427,7 @@ import (
         "errors"
         "fmt"
         "log"
+        "log/slog"
         "net/http"
         "os"
         "os/signal"
@@ -1488,9 +1489,10 @@ type Container struct {
         gateWay       *push.Gateway
         eventProducer *kafka.Producer
 
-        commandConsumer    *tripcommands.Consumer
-        commandKafkaClient *kafka.CommandConsumerAdapter
-        dlqPublisher       *kafka.DLQPublisher
+        commandHandler *tripcommands.Handler
+        commandMetrics *kafka.CommandMetrics
+        lagProvider    *kafka.ConsumerLagProvider
+        logger         *slog.Logger
 }
 
 func New(cfg *config.Config) (*Container, error) {
@@ -1644,35 +1646,11 @@ func New(cfg *config.Config) (*Container, error) {
         )
         commandHandler := tripcommands.NewHandler(createCommandUc)
 </span>
-        <span class="cov0" title="0">commandKafkaClient, err := kafka.NewCommandConsumer(cfg)
-        if err != nil </span>{
-                <span class="cov0" title="0">return nil, fmt.Errorf("create Kafka command consumer: %w", err)
-</span>        }
-        <span class="cov0" title="0">cleanupFns = append(cleanupFns, commandKafkaClient.Close)
+        <span class="cov0" title="0">lagProvider := kafka.NewConsumerLagProvider()
 </span>
-        <span class="cov0" title="0">dlqPublisher, err := kafka.NewDLQPublisher(cfg)
-        if err != nil </span>{
-                <span class="cov0" title="0">return nil, fmt.Errorf("create Kafka DLQ publisher: %w", err)
-</span>        }
-        <span class="cov0" title="0">cleanupFns = append(cleanupFns, dlqPublisher.Close)
-</span>
-        <span class="cov0" title="0">commandMetrics, err := kafka.NewCommandMetrics(meter, commandKafkaClient)
+        <span class="cov0" title="0">commandMetrics, err := kafka.NewCommandMetrics(meter, lagProvider)
         if err != nil </span>{
                 <span class="cov0" title="0">return nil, fmt.Errorf("create Kafka command metrics: %w", err)
-</span>        }
-
-        <span class="cov0" title="0">commandConsumer, err := tripcommands.NewConsumer(
-                commandKafkaClient,
-                commandHandler,
-                dlqPublisher,
-                commandMetrics,
-                logger,
-                int64(cfg.ConsumerMaxParallelPartitions),
-                cfg.ConsumerProcessTimeout,
-                cfg.ConsumerPollRecords,
-        )
-        if err != nil </span>{
-                <span class="cov0" title="0">return nil, fmt.Errorf("create trip command consumer: %w", err)
 </span>        }
 
         <span class="cov0" title="0">grpcSrv, err := transport.New(cfg.GRPCAddr, grpcSi, logger, meter)
@@ -1682,23 +1660,114 @@ func New(cfg *config.Config) (*Container, error) {
 
         <span class="cov0" title="0">initialized = true
         return &amp;Container{
-                srv:                srv,
-                grpcSrv:            grpcSrv,
-                cfg:                cfg,
-                db:                 db,
-                tracer:             provider,
-                wp:                 wp,
-                scan:               scan,
-                gateWay:            gateWay,
-                eventProducer:      eventProducer,
-                commandConsumer:    commandConsumer,
-                commandKafkaClient: commandKafkaClient,
-                dlqPublisher:       dlqPublisher,
+                srv:            srv,
+                grpcSrv:        grpcSrv,
+                cfg:            cfg,
+                db:             db,
+                tracer:         provider,
+                wp:             wp,
+                scan:           scan,
+                gateWay:        gateWay,
+                eventProducer:  eventProducer,
+                commandHandler: commandHandler,
+                commandMetrics: commandMetrics,
+                lagProvider:    lagProvider,
+                logger:         logger,
         }, nil</span>
 }
 
+func (c *Container) runKafkaConsumerOnce(ctx context.Context) error {
+        <span class="cov0" title="0">if ctx.Err() != nil </span>{
+                <span class="cov0" title="0">return nil
+</span>        }
+
+        <span class="cov0" title="0">commandKafkaClient, err := kafka.NewCommandConsumer(c.cfg)
+        if err != nil </span>{
+                <span class="cov0" title="0">return fmt.Errorf("create Kafka command consumer: %w", err)
+</span>        }
+        <span class="cov0" title="0">defer commandKafkaClient.Close()
+</span>
+        <span class="cov0" title="0">c.lagProvider.Set(commandKafkaClient)
+        defer c.lagProvider.Set(nil)
+</span>
+        <span class="cov0" title="0">dlqPublisher, err := kafka.NewDLQPublisher(c.cfg)
+        if err != nil </span>{
+                <span class="cov0" title="0">return fmt.Errorf("create Kafka DLQ publisher: %w", err)
+</span>        }
+        <span class="cov0" title="0">defer dlqPublisher.Close()
+</span>
+        <span class="cov0" title="0">consumer, err := tripcommands.NewConsumer(
+                commandKafkaClient,
+                c.commandHandler,
+                dlqPublisher,
+                c.commandMetrics,
+                c.logger,
+                int64(c.cfg.ConsumerMaxParallelPartitions),
+                c.cfg.ConsumerProcessTimeout,
+                c.cfg.ConsumerPollRecords,
+        )
+        if err != nil </span>{
+                <span class="cov0" title="0">return fmt.Errorf("create trip command consumer: %w", err)
+</span>        }
+
+        <span class="cov0" title="0">c.logger.Info("Kafka command consumer started",
+                "group", c.cfg.ConsumerGroup,
+                "topic", c.cfg.TripCommandsTopic,
+        )
+</span>
+        <span class="cov0" title="0">return consumer.Run(ctx)</span>
+}
+
+func (c *Container) runKafkaConsumer(ctx context.Context) {
+        <span class="cov0" title="0">const (
+                initialBackoff = time.Second
+                maxBackoff     = 30 * time.Second
+        )
+</span>
+        <span class="cov0" title="0">backoff := initialBackoff
+</span>
+        <span class="cov0" title="0">for ctx.Err() == nil </span>{
+                <span class="cov0" title="0">startedAt := time.Now()
+</span>
+                <span class="cov0" title="0">err := c.runKafkaConsumerOnce(ctx)
+</span>
+                <span class="cov0" title="0">if ctx.Err() != nil </span>{
+                        <span class="cov0" title="0">return
+</span>                }
+
+                <span class="cov0" title="0">if err == nil </span>{
+                        <span class="cov0" title="0">err = errors.New("Kafka consumer stopped unexpectedly")
+</span>                }
+
+                <span class="cov0" title="0">c.logger.Error(
+                        "Kafka command consumer stopped; will retry",
+                        "error", err,
+                        "retry_in", backoff,
+                )
+</span>
+                <span class="cov0" title="0">if time.Since(startedAt) &gt; 5*time.Minute </span>{
+                        <span class="cov0" title="0">backoff = initialBackoff
+</span>                }
+
+                <span class="cov0" title="0">timer := time.NewTimer(backoff)
+</span>
+                <span class="cov0" title="0">select </span>{
+                case &lt;-ctx.Done():
+                        <span class="cov0" title="0">timer.Stop()
+                        return</span>
+
+                case &lt;-timer.C:<span class="cov0" title="0"></span>
+                }
+
+                <span class="cov0" title="0">backoff *= 2
+                if backoff &gt; maxBackoff </span>{
+                        <span class="cov0" title="0">backoff = maxBackoff
+</span>                }
+        }
+}
+
 func (c *Container) Run() {
-        <span class="cov0" title="0">errCh := make(chan error, 3)
+        <span class="cov0" title="0">errCh := make(chan error, 2)
         go func() </span>{
                 <span class="cov0" title="0">log.Printf("Starting server on %s", c.srv.Addr)
                 if err := c.srv.ListenAndServe(); err != nil </span>{
@@ -1727,12 +1796,11 @@ func (c *Container) Run() {
 
         <span class="cov0" title="0">consumerCtx, consumerCancel := context.WithCancel(context.Background())
         consumerDone := make(chan struct{})
-        go func() </span>{
+</span>
+        <span class="cov0" title="0">go func() </span>{
                 <span class="cov0" title="0">defer close(consumerDone)
-                if err := c.commandConsumer.Run(consumerCtx); err != nil </span>{
-                        <span class="cov0" title="0">errCh &lt;- fmt.Errorf("kafka command consumer failed: %w", err)
-</span>                }
-        }()
+                c.runKafkaConsumer(consumerCtx)
+</span>        }()
 
         <span class="cov0" title="0">quit := make(chan os.Signal, 1)
         signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
@@ -1781,9 +1849,7 @@ func (c *Container) Run() {
                         <span class="cov0" title="0">log.Printf("Kafka consumer shutdown deadline exceeded: %v", shutdownCtx.Err())
                         &lt;-consumerDone</span>
                 }
-                <span class="cov0" title="0">c.commandKafkaClient.Close()
-                c.dlqPublisher.Close()
-</span>
+
                 <span class="cov0" title="0">scannerCancel()
                 select </span>{
                 case &lt;-scannerDone:
@@ -5322,6 +5388,7 @@ import (
         "context"
         "errors"
         "fmt"
+        "sync"
 
         "go.opentelemetry.io/otel/attribute"
         "go.opentelemetry.io/otel/metric"
@@ -5329,7 +5396,7 @@ import (
         "github.com/adeladnagulov/TripGo/internal/consumer/tripcommands"
 )
 
-type consumerLagReader interface {
+type ConsumerLagReader interface {
         ConsumerLag(ctx context.Context) (int64, error)
 }
 
@@ -5337,11 +5404,13 @@ type CommandMetrics struct {
         consumed metric.Int64Counter
 }
 
+var _ ConsumerLagReader = (*CommandConsumerAdapter)(nil)
+
 var _ tripcommands.Metrics = (*CommandMetrics)(nil)
 
 func NewCommandMetrics(
         meter metric.Meter,
-        lagReader consumerLagReader,
+        lagReader ConsumerLagReader,
 ) (*CommandMetrics, error) {
         <span class="cov0" title="0">if meter == nil </span>{
                 <span class="cov0" title="0">return nil, errors.New("meter is required")
@@ -5385,6 +5454,35 @@ func (m *CommandMetrics) RecordConsumed(result string) {
                 metric.WithAttributes(attribute.String("result", result)),
         )
 </span>}
+
+type ConsumerLagProvider struct {
+        mu     sync.RWMutex
+        reader ConsumerLagReader
+}
+
+func NewConsumerLagProvider() *ConsumerLagProvider {
+        <span class="cov1" title="1">return &amp;ConsumerLagProvider{}
+</span>}
+
+func (p *ConsumerLagProvider) Set(reader ConsumerLagReader) {
+        <span class="cov8" title="3">p.mu.Lock()
+        defer p.mu.Unlock()
+</span>
+        <span class="cov8" title="3">p.reader = reader
+</span>}
+
+var _ ConsumerLagReader = (*ConsumerLagProvider)(nil)
+
+func (p *ConsumerLagProvider) ConsumerLag(ctx context.Context) (int64, error) {
+        <span class="cov10" title="4">p.mu.RLock()
+        defer p.mu.RUnlock()
+</span>
+        <span class="cov10" title="4">if p.reader == nil </span>{
+                <span class="cov5" title="2">return 0, errors.New("Kafka consumer is unavailable")
+</span>        }
+
+        <span class="cov5" title="2">return p.reader.ConsumerLag(ctx)</span>
+}
 </pre>
 		
 		<pre class="file" id="file53" style="display: none">package kafka
