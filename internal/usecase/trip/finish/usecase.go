@@ -17,11 +17,12 @@ type FinishUseCase struct {
 	tm             txManager
 	logger         *slog.Logger
 	tripsComplited metric.Int64Counter
+	publisher      tripEventPublisher
 }
 
-func NewFinishUseCase(repo tripFinisher, tm txManager, logger *slog.Logger, meter metric.Meter) *FinishUseCase {
-	tripsComplited, err := meter.Int64Counter(
-		"tripgo.trips.comleted",
+func NewFinishUseCase(repo tripFinisher, tm txManager, logger *slog.Logger, meter metric.Meter, publisher tripEventPublisher) *FinishUseCase {
+	tripsСompleted, err := meter.Int64Counter(
+		"tripgo.trips.completed",
 		metric.WithDescription("completed trips"),
 	)
 	if err != nil {
@@ -31,7 +32,8 @@ func NewFinishUseCase(repo tripFinisher, tm txManager, logger *slog.Logger, mete
 		repo:           repo,
 		tm:             tm,
 		logger:         logger,
-		tripsComplited: tripsComplited,
+		tripsComplited: tripsСompleted,
+		publisher:      publisher,
 	}
 }
 
@@ -77,5 +79,12 @@ func (s *FinishUseCase) FinishTrip(ctx context.Context, id uuid.UUID) (*trip.Tri
 		"id", finishTrip.Id,
 		"status", finishTrip.Status,
 	)
+
+	if err := s.publisher.PublishTripCompleted(ctx, finishTrip); err != nil {
+		s.logger.ErrorContext(ctx, "failed to publish trip completed event",
+			"trip_id", finishTrip.Id,
+			"error", err,
+		)
+	}
 	return finishTrip, nil
 }

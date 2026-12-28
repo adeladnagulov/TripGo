@@ -19,3 +19,10 @@ type tripFinisher interface {
 type txManager interface {
 	Do(ctx context.Context, fn func(ctx context.Context) error) error
 }
+
+type tripEventPublisher interface {
+	PublishTripCompleted(
+		ctx context.Context,
+		completedTrip *trip.Trip,
+	) error
+}
